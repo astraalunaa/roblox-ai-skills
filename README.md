@@ -1,3 +1,41 @@
+> **This is a fork.** [astraalunaa/roblox-ai-skills](https://github.com/astraalunaa/roblox-ai-skills) is a
+> personal fork of [SyphoDev-yt/roblox-ai-skills](https://github.com/SyphoDev-yt/roblox-ai-skills),
+> merged onto upstream **v2.0** (the 300-star update) with this machine's changes kept. All credit for
+> the original skills goes to SyphoDev; see [Licence](#licence). Install this fork with:
+>
+> ```
+> npx skills add astraalunaa/roblox-ai-skills -g --skill "*" --agent claude-code -y
+> ```
+>
+> **What this fork changes**
+> - **No service framework.** Knit was archived in 2024, so it is gone (along with Promise).
+>   Services and controllers are plain ModuleScripts run by a small `Core/Lifecycle` (every `Init`,
+>   then every `Start`, pinned by a spec), and Wally no longer pulls Knit.
+> - **One typed remote module.** `roblox-code`'s scaffold ships `src/shared/Network.luau`
+>   (TypedRemote) instead of bare `RemoteEvent`s or the old `Net` API, so a wrong payload is a type
+>   error at the call site and in the handler.
+> - **Six proof gates before Studio.** `rojo build`, Lune specs, ambiguous calls, part placement,
+>   types (`luau-lsp`), plus `selene` and `stylua`; Rokit pins include `luau-lsp`. The type gate is
+>   advisory for TypedRemote payload mismatches.
+> - **Fusion 0.3 UI.** `roblox-ui` keeps a Fusion 0.3 component emitter, the `ScaleLayout` page
+>   system, per-device PNGs, framework detection and a binding verifier. This diverges from upstream
+>   v2.0, which moved to plain instances; upstream's extra UI files are kept alongside.
+> - **Built-file Studio sync.** `create-roblox-game` builds `.rbxlx` from Rojo and syncs that over
+>   MCP (`push_sources`, `push_module`, `push_patch`, `push_zstd`, `rbxlx_sources`, `publish_store`),
+>   with sync/recovery notes rewritten around it.
+> - **Smaller fixes.** `roblox-3d-model` gains `paint_by_material` and `render_icon`; `roblox-animation`
+>   gains `build_r15_rig` and calibrated renders; `roblox-map` gains `maplayout_to_spec` and stronger
+>   playability proofs; generated VFX/UI texture libraries are gitignored instead of committed.
+> - **Upstream v2.0's seven new skills are taken as-is:** `game-feasibility`, `obsidian-brain`,
+>   `roblox-cutscene`, `roblox-game-health`, `roblox-game-ideas`, `roblox-liveops`,
+>   `roblox-market-research`. The full merge record and the recipe for pulling the next upstream
+>   release are in [`docs/UPSTREAM-V2.0.md`](docs/UPSTREAM-V2.0.md).
+>
+> `origin` is this fork (push here); `upstream` is SyphoDev's repo (fetch from there). Never push to
+> `upstream`.
+
+---
+
 <div align="center">
 
 <img src="assets/syphodev-logo.png" alt="SyphoDev" width="420">
@@ -32,7 +70,7 @@ Pick an idea that can work, build it, launch it with real analytics, and keep yo
 2. Install all 18 skills with one command (needs [Node.js](https://nodejs.org)):
 
    ```
-   npx skills add SyphoDev-yt/roblox-ai-skills -g --skill "*" --agent claude-code -y
+   npx skills add astraalunaa/roblox-ai-skills -g --skill "*" --agent claude-code -y
    ```
 
    Drop `--agent claude-code` to choose other agents (Codex, Cursor, Gemini CLI and more).
@@ -93,7 +131,7 @@ flowchart LR
 |---|---|
 | `create-roblox-game` | The front door. One design file to a playable game, stage by stage |
 | `roblox-build-orchestrator` | Runs the asset stages in parallel with agents and logs the build |
-| `roblox-code` | Scaffolds a Rojo + Knit project and proves the code with no-Studio gates: build, tests, types, lint |
+| `roblox-code` | Scaffolds a Rojo project (plain Modules, `Lifecycle`, typed `Network`) and proves the code with no-Studio gates: build, tests, placement, types, lint |
 | `roblox-ui` | Builds GUI from a JSON spec: a PNG mockup, a Rojo model file and a Luau builder from one source |
 | `roblox-map` | Lays out maps from a spec and proves they are playable: reach, falls, sightlines |
 | `roblox-3d-model` | Builds game-ready MeshParts in headless Blender: creatures from a reference picture, props from their real parts, plants and foliage, all painted and inside Roblox's budget |
