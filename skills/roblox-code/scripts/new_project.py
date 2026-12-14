@@ -824,7 +824,7 @@ roxo serve                     # live-sync to Studio (auto-connects; fallback: r
 lune run test                  # headless test suite
 selene src                     # lint
 stylua src lune                # format
-python check.py                # all gates in order
+python ~/.claude/skills/roblox-code/scripts/check.py   # all gates, from this folder
 ```
 """
 

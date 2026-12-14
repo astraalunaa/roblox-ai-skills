@@ -47,6 +47,25 @@ values (found on an arena shooter, 2026-07-26).
 
 ---
 
+## "Failed to deserialize JSON" on a project file that is valid JSON
+
+`default.project.json` carries `"autoConnect": "matching"`, and **upstream Rojo
+7.7.1 rejects the whole file** over that one field - the message names JSON, not
+the field, so it reads as a syntax error in a file that parses fine (migration
+of a 1.0 project, 2026-12-15). `autoConnect` is a **Roxo** extension. Pin the
+Roxo build for both binaries in `rokit.toml`:
+
+```toml
+roxo = "rbxrootx/roxo-mcp@7.7.0+roxo.1"
+rojo = "rbxrootx/roxo-mcp@7.7.0+roxo.1"
+```
+
+Then `rojo --version` prints `Roxo ...`, `rojo build` accepts the file and
+`roxo serve` is the same binary. Pinning upstream `rojo` alongside `roxo-mcp` is
+the failure: it looks installed, and every gate fails at step 1.
+
+---
+
 ## A Start that yields stalls every controller after it
 
 `Lifecycle` runs `Start` in list order, one at a time - not concurrently. A
