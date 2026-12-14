@@ -1,7 +1,7 @@
 --!strict
 -- MatchService (lobby place) - copy to src/server/Services/MatchService.luau with
 -- src/shared/Core/Matchmaking.luau and src/shared/Config/MatchConfig.luau (teleport.md), and add
--- "JoinQueue" to Net.luau. Queue tickets in a MemoryStore queue, form matches in whichever lobby
+-- JoinQueue to Network.luau. Queue tickets in a MemoryStore queue, form matches in whichever lobby
 -- server reads the batch, hand each ticket its assignment through a MemoryStore hash map, and let
 -- the lobby server that HOLDS the players teleport them (TeleportAsync only moves players in the
 -- calling server). Proven only by the gates: no teleport or MemoryStore call has been run.
@@ -12,19 +12,18 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TeleportService = game:GetService("TeleportService")
 
-local Knit = require(ReplicatedStorage.Packages.Knit)
 local Config = require(ReplicatedStorage.Shared.Config.MatchConfig)
 local Matchmaking = require(ReplicatedStorage.Shared.Core.Matchmaking)
-local Net = require(ReplicatedStorage.Shared.Net)
+local Network = require(ReplicatedStorage.Shared.Network)
 
 type Ticket = Matchmaking.Ticket
 type Assignment = { matchId: string }
 
-local MatchService = Knit.CreateService({
+local MatchService = {
 	Name = "MatchService",
 	_waiting = {} :: { [string]: Ticket }, -- tickets whose players are in THIS server
 	_attempts = {} :: { [Player]: number },
-})
+}
 
 local queue = MemoryStoreService:GetQueue(Config.QueueName, Config.InvisibleSeconds)
 local assignments = MemoryStoreService:GetHashMap(Config.AssignmentMap)
@@ -44,9 +43,9 @@ local function guarded(name: string, seconds: number, body: () -> ())
 	end)
 end
 
-function MatchService:KnitInit()
-	Net.server("JoinQueue").OnServerEvent:Connect(function(player: Player)
-		self:_join(player)
+function MatchService.Init(_services: any)
+	Network.JoinQueue.OnServerEvent:Connect(function(player: Player)
+		MatchService:_join(player)
 	end)
 	TeleportService.TeleportInitFailed:Connect(
 		function(
@@ -56,20 +55,21 @@ function MatchService:KnitInit()
 			_placeId: number,
 			options: TeleportOptions
 		)
-			self:_retry(player, result.Name, message, options)
+			MatchService:_retry(player, result.Name, message, options)
 		end
 	)
 	Players.PlayerRemoving:Connect(function(player: Player)
-		self._attempts[player] = nil
-		for id, ticket in self._waiting do
+		MatchService._attempts[player] = nil
+		for id, ticket in MatchService._waiting do
 			if table.find(ticket.userIds, player.UserId) then
-				self._waiting[id] = nil -- its match may arrive one short; the round server copes
+				MatchService._waiting[id] = nil -- its match may arrive one short; the round server copes
 			end
 		end
 	end)
 end
 
-function MatchService:KnitStart()
+function MatchService.Start(_services: any)
+	local self = MatchService -- Lifecycle calls Start(services), not a colon method
 	guarded("match", Config.MatchEverySeconds, function()
 		self:_formBatch()
 	end)
@@ -172,7 +172,7 @@ function MatchService:_retry(
 	local delay = Matchmaking.retryDelay(result, attempt, Config.Retry)
 	if not delay then
 		warn(`[MatchService] teleport gave up for {player.UserId}: {result} {message}`)
-		self._attempts[player] = nil
+		MatchService._attempts[player] = nil
 		return -- tell the player (a Net remote) and offer to queue again
 	end
 	task.delay(delay, function()

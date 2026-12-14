@@ -19,8 +19,8 @@ src/shared/Core/SessionLock.luau       the UpdateAsync check-and-set - pure, spe
 ```
 
 Other services never call DataStoreService. They get the loaded profile table from
-DataService through Knit (`Knit.GetService("DataService"):GetProfile(player)`) and change it
-in memory. DataService decides when it is written. Two systems writing one key is the most
+DataService through the `services` table (`services.DataService:GetProfile(player)`, and only
+from their `Start`, never from `Init`) and change it in memory. DataService decides when it is written. Two systems writing one key is the most
 common cause of rollbacks, so **search for `DataStoreService`, `GetDataStore` and any profile
 library before writing new code.** If the project already uses one (ProfileStore, for
 example), extend it. Do not add a second writer.
@@ -47,7 +47,7 @@ example), extend it. Do not add a second writer.
    sequential number keys. Convert `Vector3`, `CFrame`, `Color3` and Instances to plain tables.
    NaN and infinity do not survive a round trip: sanitize before save (see
    `simulator-economy.md`).
-8. **Players already in the server when `KnitStart` runs** never fire `PlayerAdded` for you.
+8. **Players already in the server when `Start` runs** never fire `PlayerAdded` for you.
    Loop `Players:GetPlayers()` once after connecting.
 
 ---
@@ -127,20 +127,22 @@ local Players = game:GetService("Players")
 local DataStoreService = game:GetService("DataStoreService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Knit = require(ReplicatedStorage.Packages.Knit)
 local Config = require(ReplicatedStorage.Shared.Config.DataConfig)
 local SessionLock = require(ReplicatedStorage.Shared.Core.SessionLock)
 local SaveData = require(ReplicatedStorage.Shared.Core.SaveData)
 
 local SESSION_ID = HttpService:GenerateGUID(false)
 
-local DataService = Knit.CreateService({
+local DataService = {
 	Name = "DataService",
 	_profiles = {} :: { [Player]: { [string]: any } },
-})
+	_store = nil :: DataStore?, -- created in Init
+}
 
-function DataService:KnitInit()
-	self._store = DataStoreService:GetDataStore(Config.StoreName)
+function DataService.Init(_services: any)
+	-- Init builds what other modules will ask for. Do NOT connect PlayerAdded
+	-- here: a player can join before Start and their profile would never load.
+	DataService._store = DataStoreService:GetDataStore(Config.StoreName)
 end
 
 function DataService:_save(player: Player, release: boolean)
@@ -160,9 +162,11 @@ function DataService:_save(player: Player, release: boolean)
 end
 ```
 
-`KnitStart` connects `PlayerAdded` (claim, then `SaveData.migrate` and `SaveData.sanitize`, then
+`Start` connects `PlayerAdded` (claim, then `SaveData.migrate` and `SaveData.sanitize`, then
 `self._profiles[player] = ...`), `PlayerRemoving` (`_save(player, true)`, then clear the entry),
-the autosave on `Guard.loop("DataService", Config.AutosaveSeconds, ...)`, and `BindToClose`:
+the autosave on `Guard.loop("DataService", Config.AutosaveSeconds, ...)`, and `BindToClose`.
+Write it as `function DataService.Start(services: any)` with `local self = DataService` at the
+top, exactly like `NpcService` and `MatchService` in the snippets:
 
 ```lua
 game:BindToClose(function()

@@ -15,7 +15,8 @@ Gameplay code asks "was **Attack** pressed", never "was MouseButton1 pressed". O
 maps every device to the same actions:
 
 ```lua
-local Input = Knit.GetController("InputActions")
+-- inside a controller's Start(services)
+local Input = services.InputActions
 Input.Pressed:Connect(function(action: string)
 	if action == "Dodge" then self:_dodge() end
 end)

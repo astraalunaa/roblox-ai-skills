@@ -3,8 +3,8 @@
 
 DEFECT IT EXISTS FOR (2026-10-30, an arena game, section 2): push_sources.py walks `$path` folders itself and
 only knows `.luau` files, so Wally packages (whose link files are `.lua` and whose real code sits behind each
-package's OWN nested default.project.json) never arrived: Signal and Trove came through, Knit and Promise did
-not, and Knit is the boot. Rather than re-implement Rojo's resolution, this runs `rojo build` and reads the
+package's OWN nested default.project.json) never arrived: Signal and Trove came through, others did not - including
+the boot module the project could not start without. Rather than re-implement Rojo's resolution, this runs `rojo build` and reads the
 result, so whatever Rojo would sync is exactly what gets pushed.
 
     push_rojo_build.py --project default.project.json --root ReplicatedStorage/Packages --out work/push_pkgs.luau

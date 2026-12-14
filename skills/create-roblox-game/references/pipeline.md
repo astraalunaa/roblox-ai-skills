@@ -458,7 +458,7 @@ mode Studio is actually in.
 The remaining limit is module state, not the game: `execute_luau` with
 `datamodel_type: "Server"`/`"Client"` reads the running game's instances,
 attributes and LogService (measured 2026-10-07), but its `require` is a separate
-copy, so Knit services are out of reach. Seam: a Studio-only BindableFunction or
+copy, so the live `services` table is out of reach. Seam: a Studio-only BindableFunction or
 attribute-driven service (`mcp.md` rule 5). Print from game code and collect with
 `get_console_output` for anything else.
 

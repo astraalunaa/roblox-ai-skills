@@ -33,7 +33,7 @@ src/shared/Config/TextConfig.luau     length, rate limit, cache, placeholder (be
 
 A server **ModuleScript**, not a `.server.luau` Script: every service that labels something
 requires it, and a Script cannot be required. It sits under `ServerScriptService` because
-`FilterStringAsync` is server-only and nothing about it should replicate. Require it from a Knit
+`FilterStringAsync` is server-only and nothing about it should replicate. Require it from a
 service with `require(ServerScriptService.Server.Modules.TextFilter)`. Copy it unchanged: it
 passes all seven gates in a fresh scaffold (checked 2026-12-02), wired into a service as a sign
 setter. It has no spec: everything in it either calls `TextService` or is a few lines of
@@ -87,7 +87,7 @@ return {
 A sign setter, the whole edge:
 
 ```lua
-Net.server("SetSign").OnServerEvent:Connect(function(player: Player, raw: unknown)
+Network.SetSign.OnServerEvent:Connect(function(player: Player, raw: string)
 	local plot = self._plots[player] -- ownership before anything else
 	if not plot then
 		return

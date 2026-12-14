@@ -47,15 +47,19 @@ values (found on an arena shooter, 2026-07-26).
 
 ---
 
-## Knit starts controllers concurrently; never cache a miss
+## A Start that yields stalls every controller after it
 
-Every controller's `KnitStart` runs at the same time. A controller that yields in
-its start (`PlayerGui:WaitForChild` per screen) has populated nothing when another
-controller binds to it, and if that lookup caches the miss
-(`cached = find(...) or false`), every label and button stays dead for the session
-while all gates pass (found on an incremental game, 2026-09-18). Give the yielding controller a `Ready()`
-that later controllers wait on before binding, cache hits only and retry misses,
-then PLAY it: no static gate can see this.
+`Lifecycle` runs `Start` in list order, one at a time - not concurrently. A
+controller that waits in `Start` (`PlayerGui:WaitForChild` per screen) delays
+every controller listed after it, and if the wait never completes the boot never
+finishes: the game looks half-started with no error. Wait in `Init` instead, or
+`task.spawn` the genuinely async part, or expose a `Ready()` the later
+controllers await.
+
+And never cache a miss (`cached = find(...) or false`): every label and button
+stays dead for the session while all gates pass (found on an incremental game,
+2026-09-18). Cache hits only, retry misses, then PLAY it - no static gate can
+see this.
 
 ---
 
@@ -249,8 +253,9 @@ the ModuleScript under a new name, or restart the plugin.
 History: on the third-party MCP server (retired 2026-09-28) play mode really was
 unreachable - screenshots were edit-only and `execute_luau` only reached the edit
 DataModel. On Studio's built-in MCP that is no longer true. Studio's built-in MCP CAN read a running game (measured 2026-10-07): `execute_luau` with `datamodel_type: "Server"` or `"Client"` sees its instances, attributes, HUD text and LogService.
-What is still out of reach is the game's **module state**: its `require` returns
-a separate copy, so `Knit.GetService` errors "not started". The seam is a
+What is still out of reach is the game's **module state**: a probe's `require`
+returns its own copy of the module (or nil), never the table the live boot is
+running, so `services.SomeService` from a probe is not the running service. The seam is a
 Studio-only `BindableFunction` (or an attribute-driven service) that the game
 creates under `RunService:IsStudio()`; instances are shared, so `execute_luau` on
 the Server DataModel can `:Invoke` it. Calls over about 30 s time out.

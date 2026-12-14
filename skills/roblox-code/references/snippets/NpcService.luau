@@ -23,7 +23,6 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local ServerStorage = game:GetService("ServerStorage")
 
-local Knit = require(ReplicatedStorage.Packages.Knit)
 local Trove = require(ReplicatedStorage.Packages.Trove)
 local NpcBrain = require(ReplicatedStorage.Shared.Core.NpcBrain)
 local NpcConfig = require(ReplicatedStorage.Shared.Config.NpcConfig)
@@ -66,7 +65,7 @@ type Npc = {
 	dead: boolean,
 }
 
-local NpcService = Knit.CreateService({
+local NpcService = {
 	Name = "NpcService",
 	_npcs = {} :: { [string]: Npc },
 	_botCount = 0,
@@ -75,7 +74,7 @@ local NpcService = Knit.CreateService({
 	_accumulator = 0,
 	-- Set by game code: what an attack DOES. Default: server-side TakeDamage.
 	OnAttack = nil :: ((npc: Model, target: Model) -> ())?,
-})
+}
 
 local function flatDistance(a: Vector3, b: Vector3): number
 	local dx, dz = a.X - b.X, a.Z - b.Z
@@ -100,11 +99,12 @@ local function serverOwn(root: BasePart)
 	end
 end
 
-function NpcService:KnitInit()
-	self._npcs = {}
+function NpcService.Init(_services: any)
+	NpcService._npcs = {}
 end
 
-function NpcService:KnitStart()
+function NpcService.Start(_services: any)
+	local self = NpcService -- Lifecycle calls Start(services), not a colon method
 	RunService.Heartbeat:Connect(function(dt: number)
 		self._accumulator += dt
 		local step = 1 / DRIVER.SchedulerHz

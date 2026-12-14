@@ -1,6 +1,6 @@
 ---
 name: roblox-code
-description: Write the Luau for a Roblox game the way it survives contact with a real playtest - server-authoritative, plain ModuleScript services and controllers booted in an explicit order (NO framework: Knit was archived in 2024 and is not used), Scribe for player data and round state, Fusion 0.3 for UI state, plain RemoteEvents for transient events, every tunable in Config, every rule that can be pure written as a pure Core module with a headless spec - and PROVE it on disk before Studio ever sees it, through four gates (rojo build, lune run test, selene, stylua) that run in about a second and need no Studio at all. Scaffolds a complete project that is green on all four before a line of game code exists. Toolchain is Rokit (rokit.toml), never Aftman. Use whenever the user wants Roblox game code written, a game project set up, Rojo/Wally/Rokit wired up, services or controllers scaffolded, player data or round state stored (Scribe), Fusion state or UI controllers written, gameplay systems built, code reviewed for exploitability or replication bugs, asks whether to use Knit or a service framework (answer: no - archived, plain modules), or asks why their remote fires but nothing happens, why a script edit had no effect, why duplicate modules appeared, or why the character fights their own movement code.
+description: Write the Luau for a Roblox game the way it survives contact with a real playtest - server-authoritative, plain ModuleScript services and controllers booted in an explicit order (NO framework: Knit was archived in 2024 and is not used), Scribe for player data and round state, Fusion 0.3 for UI state, one typed Network module (TypedRemote) for transient events, every tunable in Config, every rule that can be pure written as a pure Core module with a headless spec - and PROVE it on disk before Studio ever sees it, through four gates (rojo build, lune run test, selene, stylua) that run in about a second and need no Studio at all. Scaffolds a complete project that is green on all four before a line of game code exists. Toolchain is Rokit (rokit.toml), never Aftman. Use whenever the user wants Roblox game code written, a game project set up, Rojo/Wally/Rokit wired up, services or controllers scaffolded, player data or round state stored (Scribe), Fusion state or UI controllers written, gameplay systems built, code reviewed for exploitability or replication bugs, asks whether to use Knit or a service framework (answer: no - archived, plain modules), or asks why their remote fires but nothing happens, why a script edit had no effect, why duplicate modules appeared, or why the character fights their own movement code.
 ---
 
 # Roblox code that can be proven without Studio
@@ -15,8 +15,8 @@ MCP can read it: `execute_luau` with `datamodel_type: "Server"` or `"Client"` se
 the running game's instances, attributes, HUD text and LogService, and
 `screen_capture` and the input tools work in Play (measured 2026-10-07). But every
 round trip takes seconds, a call over about 30 s times out, and the game's *module
-state* is out of reach: its `require` returns a separate copy, so Knit reports
-"not started". The cheapest complete channel is still what the game prints to
+state* is out of reach: a probe's `require` returns its own copy of a module (or
+nil), never the table the live boot is using. The cheapest complete channel is still what the game prints to
 `LogService`. (The older "play mode cannot be inspected at all" was true of the
 third-party MCP server, retired 2026-09-28.)
 
@@ -55,12 +55,12 @@ geometry, inspection and screenshots. (v1 died of Studio-to-disk drift.)
 function can be written without touching an Instance, it must be. That is the
 only reason any of this is testable at all.
 
-**3. Transient gameplay events go through one `Net.luau`** of plain
-RemoteEvents, every name declared in one place (effects, feeds, one-shot
-cues). Services and Controllers own state and rules; neither is transport.
-When you cannot watch the game run, the most primitive debuggable transport wins. **State is
-not an event:** anything a client must be able to READ goes through Scribe
-(rule 6).
+**3. Transient gameplay events go through one `Network.luau`**: one table of
+typed remotes, every one declared in one place with the comment that says who
+sends it, who receives it and why it is not its neighbour (effects, feeds,
+one-shot cues). Services and Controllers own state and rules; neither is
+transport. **State is not an event:** anything a client must be able to READ
+goes through Scribe (rule 6).
 
 **4. Cosmetics can never break gameplay.** Effects resolve async, fail inert,
 every one pcall-isolated. (v1's grapple was killed by a tracer.)
@@ -98,7 +98,7 @@ is COMPONENT-BASED like React: reusable components in
 `src/client/UI/` that only compose them, and NO controller ever builds UI; `UIController.buildProps()` binds each page's `@unbound`
 props to controller State (formatting happens in a `scope:Computed` there).
 Scribe values reach Fusion through `src/client/Vendor/ScribeFusion.luau`. The
-UI never requires Scribe, Net or a remote. **The big trap:** model memory is
+UI never requires Scribe, Network or a remote. **The big trap:** model memory is
 Fusion 0.2. In 0.3 everything takes a scope - `scope:Value(0)`, `scope:Computed(function(use) return use(x) end)`,
 `peek(x)` not `x:get()`, `Fusion.doCleanup(scope)`. 0.2 code looks right and
 errors with `scopeMissing` at runtime.
@@ -163,9 +163,9 @@ Five things this buys, each of which Knit cost:
 Reach a sibling as `services.OtherThing`. Never in `Init`, always in `Start`.
 
 For one service to announce something to another, put a `Signal` on its own
-table (`FlockService.SheepLost = Signal.new()`); it reads exactly like the Knit
-version and needs no framework. Anything crossing to a client still goes through
-`Net.luau`.
+table (`FlockService.SheepLost = Signal.new()`): a Signal is a small utility, not a
+framework, and it costs no types. Anything crossing to a client still goes through
+`Network.luau`.
 
 ---
 
@@ -221,7 +221,7 @@ What the scaffold gives you: a pinned `rokit.toml` (Roxo 7.7.0+roxo.1 under both
 selene 0.32.0, stylua 2.6.0, lune 0.11.0), Signal + Trove +
 Fusion 0.3.0 + Scribe 2.6.1 (and **no service framework** - see above), the boot
 pair (both require the Scribe bundle and run `Core/Lifecycle` over an explicit
-module list), `Net.luau`, `GameConfig` (with `Data` settings),
+module list), `Network.luau`, `GameConfig` (with `Data` settings),
 `Data/GameData.luau`, the `ScribeFusion` bridge, `UIController` (mounts
 `src/client/UI/*` pages, which compose components from
 `src/shared/UI/Components/`), an example Service and Controller in the plain-module
@@ -290,7 +290,7 @@ this and it is the reason the suite runs at all.
 A spec that restates the implementation is worth nothing. A spec that pins the
 boundary a designer argued about is worth the whole suite.
 
-More patterns, including the Service and Controller shapes and the Net
+More patterns, including the Service and Controller shapes and the Network
 transport: `references/patterns.md`.
 
 ---
@@ -390,8 +390,9 @@ found" is a failure result.
 **Silent runtime traps, each green on every gate** (full detail in `traps.md`):
 create every remote at server start and never wire input after a network wait; a
 remote fired before any listener goes to the FIRST handler only, so replay State
-from one module; Knit runs every `KnitStart` at once, so a yielding controller
-needs a `Ready()` and a lookup must never cache a miss; a weak table keyed by
+from one module; `Start` runs one at a time, so a controller that yields in Start
+stalls every controller after it - wait in `Init`, or `task.spawn`, or expose a
+`Ready()`, and a lookup must never cache a miss; a weak table keyed by
 Instances loses live entries; a ragdoll steered by writing every limb's velocity
 goes rigid (steer the core); and an `execute_luau` loop whose replacement contains
 its search text freezes Studio for good. Never bind an action to right click: it
@@ -405,7 +406,7 @@ turns the camera (`references/input.md`).
 |---|---|---|
 | `wait()`, `spawn()`, `delay()` | Deprecated scheduler, imprecise | `task.wait/spawn/delay/defer` |
 | A number hardcoded in a Service | Balance passes become code changes | `src/shared/Config/` |
-| Remote names as bare strings | Typos fail silently | Declared in `Net.luau` |
+| Remote names as bare strings | Typos fail silently | Declared in `Network.luau`, typed |
 | Knit, or any DI/service framework | Archived 2024; costs types and intellisense for a locator you can write in 30 lines | Plain Module + `Lifecycle.run` |
 | Client-stored state | Exploitable by definition | Server |
 | `require` inside a loop | Repeated resolution | Cache the reference |
@@ -420,7 +421,7 @@ turns the camera (`references/input.md`).
 Read the one that matches the job before writing that code. Each follows the rules above; where
 its source disagreed, it says so and this skill wins.
 
-- `references/patterns.md` - layout, Knit service and controller shapes, `Net`, Core + spec, Trove.
+- `references/patterns.md` - layout, Service and Controller shapes, `Network` (typed remotes), Core + spec, Trove.
 - `references/traps.md` - the silent failures in full, with symptoms.
 - `references/datastores.md` - any save/load code, or when saves load twice, lose data, duplicate
   after a teleport, or throttle: session locking, `UpdateAsync`, `BindToClose`, retry, budgets,
@@ -461,7 +462,8 @@ played in a live server, so the play matrix still decides):
   switching, rebinding. Ships `InputActions`.
 
 Copy controllers WITHOUT the `.client` suffix (`Juice.luau`, not `Juice.client.luau`): Rojo
-makes a `.client` file a LocalScript, and Knit then never loads it, silently.
+makes a `.client` file a LocalScript, and the boot only `require`s ModuleScripts, so it would
+never be loaded - silently.
 
 ---
 
@@ -480,13 +482,16 @@ bug every time it appeared in four real projects (2026-12-02):
 | SyntaxError | anything that does not parse |
 
 Every other type error is ADVISORY (counted, `check_types.py --verbose` lists
-them). Do not turn them into failures: most are Knit's `KnitServer | KnitClient`
-union and children found by name (`char.HumanoidRootPart`), 40-150 per project.
+them). Do not turn them into failures: most are children found by name
+(`char.HumanoidRootPart`) and library generics the analyzer cannot resolve,
+40-150 per project. That includes a **wrong remote payload** - your typed
+`Network` catches it as an advisory, so read `--verbose` when a remote misbehaves;
+the gate will not stop the build for it.
 Read the advisory list when hunting a bug; a "Key 'Postion' not found in external
 type 'Part'" there is a typo. `lune/` and `tests/` are not type-checked (Lune
 requires and globals are not Roblox ones); gate 2 proves them by running them.
 `--skip-types` turns the gate off; needs `luau-lsp` (pinned in the scaffold's
-aftman.toml, or `aftman add --global JohnnyMorganz/luau-lsp@1.70.1`).
+rokit.toml, or `rokit add JohnnyMorganz/luau-lsp@1.70.1`).
 
 ---
 

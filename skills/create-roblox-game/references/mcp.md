@@ -114,8 +114,9 @@ toggle**, and the second is to **not be on the bleeding edge on the day itself**
    running game's instances, attributes and LogService** (measured 2026-10-07,
    on a creature game: it read every creature's attributes, the player's
    live HUD text and positions mid-playtest). What it cannot reach is the game's
-   *module state*: its `require` returns a separate copy, so
-   `Knit.GetService` errors "Cannot call GetService until Knit has been started".
+   *module state*: a probe's `require` returns its own copy (or nil), never the
+   table the live boot is running, so `services.SomeService` from a probe is not
+   the running service and has never had `Init` called on it.
    For a test fixture that must touch services, put a Studio-only service in the
    game (`RunService:IsStudio()`) driven by workspace attributes, and set the
    attribute from `execute_luau` on the Server DataModel.

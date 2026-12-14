@@ -67,13 +67,13 @@ off where possible, which also saves physics and query cost (see `performance.md
 
 Collision groups the house way:
 
-- **Names declared in one place**, like remotes in `Net.luau`: a `CollisionGroups` table in
+- **Names declared in one place**, like remotes in `Network.luau`: a `CollisionGroups` table in
   Config, one line per group, with a comment saying what collides with what.
-- **Registered once, from one Service, in `KnitInit`**, so no other script can assign a group
-  before it exists:
+- **Registered once, from one Service, in `Init`**, so no other script can assign a group
+  before it exists (`Init` runs before every `Start`, so nothing can race it):
 
 ```lua
-function CollisionService:KnitInit()
+function CollisionService.Init(_services: any)
 	for _, name in Config.CollisionGroups.Names do
 		PhysicsService:RegisterCollisionGroup(name)
 	end
@@ -204,10 +204,10 @@ physics scripts to need changes. The house rules above still hold.
 | Exploiter collects every coin | client owns the coin, reward on `Touched` | server query + server-owned |
 | Players get flung | a client-owned assembly rams them | server-own it, or collision group |
 | Trigger blocks players / queries miss it | the three flags conflated | set each flag by role |
-| "Collision group does not exist" | assigned before registered | register once in `KnitInit` |
+| "Collision group does not exist" | assigned before registered | register once in `Init` |
 | Attachments pile up | temporary constraint not cleaned | one Trove per constraint |
 
-Where this differs from the source: groups are declared in Config and registered from one Knit
-service, validation maths is a Core module, and checking follows roblox-code's play-mode rules.
+Where this differs from the source: groups are declared in Config and registered from one
+service's `Init`, validation maths is a Core module, and checking follows roblox-code's play-mode rules.
 
 Adapted from gamedev-skills/awesome-gamedev-agent-skills (Apache-2.0), roblox-physics, 2026-12-01.

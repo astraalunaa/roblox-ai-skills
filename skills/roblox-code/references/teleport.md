@@ -34,7 +34,7 @@ src/server/Services/RoundService.luau   round place: roster check, arrival wait 
 
 `Matchmaking`, `MatchService` and the `RoundService` excerpt below pass all seven gates in a fresh
 scaffold, with no advisory type errors of their own (checked 2026-12-02; add `"JoinQueue"` to
-`Net.luau` first). The spec bites:
+`Network.luau` first). The spec bites:
 a subset-sum loop run in the wrong direction fails two specs. **Only the gates have run.** No
 MemoryStore request and no teleport has been made by this code.
 

@@ -182,7 +182,7 @@ is sent to every client.
 - **Do not move many parts from the server every frame.** Each property change replicates. Send
   the target once and let clients tween.
 - **High-frequency cosmetic updates** can use an `UnreliableRemoteEvent`. Declare it in
-  `Net.luau` like any other remote, and **never** use it for gameplay state: packets can be
+  `Network.luau` like any other remote, and **never** use it for gameplay state: packets can be
   dropped or arrive out of order. Payloads are small (about 900 bytes at last check; verify
   before relying on it).
 - Physics replication is separate: `Stats.PhysicsSendKbps` / `PhysicsReceiveKbps`.

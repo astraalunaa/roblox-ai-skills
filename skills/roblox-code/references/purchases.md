@@ -29,10 +29,13 @@ Copy the three snippets unchanged. They pass all seven gates in a fresh scaffold
 included, with no advisory type errors of their own (checked 2026-12-02). The spec bites:
 making a failed save return Granted fails two of the nine specs.
 
-`Purchases.server.luau` is a **Script**, not a Knit service, on purpose: `ProcessReceipt` must be
-set once, by one server Script, and set at once. A place with no callback auto-acknowledges
-receipts, and an acknowledged receipt can never be fetched again. So the Script assigns the
-callback at the top level, before anything yields, and the callback itself waits for Knit.
+`Purchases.server.luau` is a **Service**, and it registers `ProcessReceipt` in its `Init`:
+the callback must be set once, by one piece of server code, and set at once - a place with no
+callback auto-acknowledges receipts, and an acknowledged receipt can never be fetched again.
+`Init` runs before every `Start` and nothing in it yields, so the callback is in place before a
+player can purchase. The grant path reads `services.DataService` at call time (captured in
+`Start`), so a receipt that arrives before data is up returns `NotProcessedYet` instead of
+dereferencing a half-built service.
 
 ```lua
 --!strict

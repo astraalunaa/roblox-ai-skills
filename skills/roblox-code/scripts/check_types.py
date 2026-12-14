@@ -5,8 +5,9 @@ Why calibrated: on four real projects (a herding game, an arena shooter and two
 obbies, 2026-12-02) a raw strict-mode analyze printed 40-153 errors each, and
 most were false alarms that come from how Roblox code is written, not bugs:
 
-  * Knit's init returns KnitServer | KnitClient, so every controller's
-    Knit.CreateController reads as "Key not found in table 'KnitServer'";
+  * a framework whose init returns KnitServer | KnitClient made every controller's
+    CreateController read as "Key not found in table 'KnitServer'" (Knit is gone
+    from this fork, so this one is history, kept because it shaped the calibration);
   * children found by name (char.HumanoidRootPart, part.PointLight,
     FindFirstChild(...).Visible) read as "Key not found in external type".
 
@@ -31,7 +32,7 @@ type 'Part'" next to a typo like 'Postion' is a real bug.
     check_types.py --dir <root> --verbose
     check_types.py --refresh-defs      # force a fresh Roblox definitions file
 
-Needs luau-lsp on PATH (aftman: JohnnyMorganz/luau-lsp@1.70.1) and rojo.
+Needs luau-lsp on PATH (rokit: JohnnyMorganz/luau-lsp@1.70.1) and rojo.
 Run from check.py as gate 7; analyze takes about 3 seconds.
 """
 
@@ -47,7 +48,12 @@ import urllib.request
 from collections import Counter
 from pathlib import Path
 
-DEFS_URL = "https://luau-lsp.pages.dev/type-definitions/globalTypes.None.d.luau"
+DEFS_URLS = (
+    "https://luau-lsp.pages.dev/type-definitions/globalTypes.None.d.luau",
+    "https://raw.githubusercontent.com/JohnnyMorganz/luau-lsp/main/scripts/globalTypes.None.d.luau",
+)
+DEFS_URL = DEFS_URLS[0]
+DEFS_UA = "roblox-code-skill/check_types (+https://github.com/SyphoDev-yt/roblox-ai-skills)"
 DEFS = Path(__file__).resolve().parent.parent / "defs" / "globalTypes.None.d.luau"
 STRICT_BASE = Path(__file__).resolve().parent.parent / "defs" / "strict.luaurc"
 DEFS_MAX_AGE_DAYS = 7
@@ -67,6 +73,27 @@ HARD = [
 RED, GREEN, YELLOW, DIM, RESET = "\033[31m", "\033[32m", "\033[33m", "\033[2m", "\033[0m"
 
 
+def fetch_defs(dest: Path) -> None:
+    """Download the definitions file.
+
+    Sends a User-Agent: the default `Python-urllib/x.y` gets a 403 from the
+    pages.dev host, which reads as "offline" and blocks a first run. curl works
+    only because it sends its own. Tries the CDN, then the GitHub raw mirror.
+    """
+    last: Exception | None = None
+    for url in DEFS_URLS:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": DEFS_UA})
+            with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as f:
+                shutil.copyfileobj(r, f)
+            if dest.stat().st_size < 100_000:
+                raise ValueError(f"definitions from {url} look truncated")
+            return
+        except Exception as e:  # try the next mirror
+            last = e
+    raise last  # type: ignore[misc]
+
+
 def ensure_defs(force: bool) -> Path | None:
     DEFS.parent.mkdir(parents=True, exist_ok=True)
     if not STRICT_BASE.exists():
@@ -75,9 +102,7 @@ def ensure_defs(force: bool) -> Path | None:
     if force or stale:
         try:
             tmp = DEFS.with_suffix(".tmp")
-            urllib.request.urlretrieve(DEFS_URL, tmp)
-            if tmp.stat().st_size < 100_000:
-                raise ValueError("definitions file looks truncated")
+            fetch_defs(tmp)
             tmp.replace(DEFS)
         except Exception as e:  # offline is fine if an older copy exists
             if not DEFS.exists():
@@ -99,7 +124,7 @@ def main() -> int:
         raise SystemExit(f"no default.project.json in {root}")
     if not shutil.which("luau-lsp"):
         print(f"  {RED}FAIL{RESET}  luau-lsp not on PATH")
-        print("        aftman add --global JohnnyMorganz/luau-lsp@1.70.1  (or add it to the project's aftman.toml)")
+        print("        rokit add JohnnyMorganz/luau-lsp@1.70.1  (or add it to the project's rokit.toml)")
         return 1
     defs = ensure_defs(a.refresh_defs)
     if defs is None:

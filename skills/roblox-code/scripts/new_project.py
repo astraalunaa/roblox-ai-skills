@@ -3,7 +3,8 @@
 
 Emits the layout, the pinned Rokit toolchain, the boot pair (plain ModuleScript
 services and controllers run through Shared/Core/Lifecycle - there is NO service
-framework, see the note on Knit below), the Net transport, a Config module, the
+framework, see the note on Knit below), the typed Network transport, a Config
+module, the
 Scribe data bundle (player data + round state), the Fusion UI layer (a
 Scribe->Fusion bridge, a UIController that mounts the pages roblox-ui generates
 into src/client/UI), two pure Core modules with passing specs, the headless test
@@ -18,7 +19,7 @@ WHY THERE IS NO FRAMEWORK. Knit was archived on 2024-07-31, and its author's own
 ARCHIVAL.md is the argument: services "can already work in this way out of the
 box" as ModuleScripts, and Knit's design "cannot fully benefit from types, and
 thus does not have good intellisense". A service locator also bought nothing
-this pipeline needed - it already refuses Knit's remotes (Net.luau) and its
+this pipeline needed - it already refuses Knit's remotes (Network.luau) and its
 lifecycle is two ordered loops. So the scaffold ships the 30 lines instead:
 Core/Lifecycle.luau, which runs every Init then every Start, in an explicit
 order, and has a spec pinning that order.
@@ -47,6 +48,8 @@ wally = "UpliftGames/wally@0.3.2"
 selene = "Kampfkarren/selene@0.32.0"
 stylua = "JohnnyMorganz/StyLua@2.6.0"
 lune = "lune-org/lune@0.11.0"
+# Gate 7 (check_types.py): unknown global, bad require, deprecated API only.
+luau-lsp = "JohnnyMorganz/luau-lsp@1.70.1"
 """
 
 WALLY = """[package]
@@ -60,6 +63,7 @@ Signal = "sleitnick/signal@2.0.3"
 Trove = "sleitnick/trove@1.8.0"
 Fusion = "elttob/fusion@0.3.0"
 Scribe = "ericplane/scribe@2.6.1"
+TypedRemote = "sleitnick/typed-remote@1.0.0"
 """
 
 SELENE = """std = "roblox"
@@ -166,70 +170,102 @@ Lifecycle.run({{
 print("[{title}] Client started - BUILD scaffold-1")
 '''
 
-NET = '''--!strict
--- Net - the ONLY networking transport for gameplay and cross-client paths.
+NETWORK = '''--!strict
+-- Network - every remote in the game, in ONE typed table.
 --
--- No framework generates remotes here, and that is deliberate. When play-mode
--- introspection is unreachable, the most primitive debuggable transport wins:
--- one folder of plain RemoteEvents, created server-side, awaited client-side,
--- every name declared in this file and nowhere else.
+-- TypedRemote (sleitnick/typed-remote) gives each entry a payload type, so a
+-- wrong argument at the call site is a type error and OnClientEvent /
+-- OnServerEvent callbacks receive the right parameters instead of `unknown`.
 --
--- Server: Net.server("EventName") -> RemoteEvent (creates on first use)
--- Client: Net.client("EventName") -> RemoteEvent? (nil on timeout - callers
---         must fail inert, never error)
+-- Typing is a COMPILE-TIME cast of an Instance, not validation. The types are
+-- erased at runtime and a client can send anything it likes, so the server
+-- still checks every payload: type, then range, then ownership (ExampleService
+-- shows the shape).
+--
+-- Nothing reflects over a folder and no framework creates remotes. The server
+-- makes the folder and its remotes once, at boot; the client waits for the
+-- folder. Every remote is DECLARED RIGHT HERE and nowhere else, with a comment
+-- saying who sends it, who receives it, and why it is not its neighbour.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
-local FOLDER_NAME = "{slug}Net"
-local CLIENT_WAIT_TIMEOUT = 10
+local TypedRemote = require(ReplicatedStorage.Packages.TypedRemote)
 
--- Every remote in the game is declared here. A name not on this list is a bug.
-export type EventName = "Ping" -- replace: one entry per remote, each commented
+local FOLDER_NAME = "{slug}Network"
+local CLIENT_WAIT_SECONDS = 10
 
-local Net = {{}}
-
-local function serverFolder(): Folder
-\tassert(RunService:IsServer(), "Net.server is server-only")
-\tlocal folder = ReplicatedStorage:FindFirstChild(FOLDER_NAME)
-\tif not folder then
-\t\tfolder = Instance.new("Folder")
-\t\tfolder.Name = FOLDER_NAME
-\t\tfolder.Parent = ReplicatedStorage
-\tend
-\treturn folder :: Folder
+--- The parent every remote lives under. Server creates it; client waits for it.
+--- Passing the folder to TypedRemote.parent is not optional: its default parent
+--- is TypedRemote's own script, which would bury the remotes inside Packages/.
+local function remoteParent(): Instance
+	if RunService:IsServer() then
+		local existing = ReplicatedStorage:FindFirstChild(FOLDER_NAME)
+		if existing then
+			return existing
+		end
+		local created = Instance.new("Folder")
+		created.Name = FOLDER_NAME
+		created.Parent = ReplicatedStorage
+		return created
+	end
+	local found = ReplicatedStorage:WaitForChild(FOLDER_NAME, CLIENT_WAIT_SECONDS)
+	-- The one deliberate error in the client boot. Without the folder no typed
+	-- remote can exist, and a silent nil table would fail much later, somewhere
+	-- unrelated. Name the cause once, here.
+	assert(
+		found,
+		`[Network] no {{FOLDER_NAME}} replicated after {{CLIENT_WAIT_SECONDS}}s - is the server boot erroring?`
+	)
+	return found
 end
 
---- Server side: get (or create) the RemoteEvent for `name`.
-function Net.server(name: EventName): RemoteEvent
-\tlocal folder = serverFolder()
-\tlocal existing = folder:FindFirstChild(name)
-\tif existing and existing:IsA("RemoteEvent") then
-\t\treturn existing
-\tend
-\tlocal remote = Instance.new("RemoteEvent")
-\tremote.Name = name
-\tremote.Parent = folder
-\treturn remote
-end
+-- TypedRemote's exported types do not survive Wally's alias module (the alias
+-- returns the inner module; it does not re-export its types), so the three
+-- shapes are restated here ONCE, in a dozen lines. Every remote below is
+-- checked against them, in this project and in Studio. Keep them in step if
+-- typed-remote ever changes.
+type Event<T...> = Instance & {{
+	OnClientEvent: RBXScriptSignal<(T...) -> ()>,
+	OnServerEvent: RBXScriptSignal<(Player, T...) -> ()>,
+	FireClient: (self: Event<T...>, player: Player, T...) -> (),
+	FireAllClients: (self: Event<T...>, T...) -> (),
+	FireServer: (self: Event<T...>, T...) -> (),
+}}
 
---- Client side: wait for the RemoteEvent for `name`. Returns nil rather than
---- erroring, so a missing remote degrades one feature instead of the client.
-function Net.client(name: EventName): RemoteEvent?
-\tlocal folder = ReplicatedStorage:WaitForChild(FOLDER_NAME, CLIENT_WAIT_TIMEOUT)
-\tif not folder then
-\t\twarn(`[Net] no {{FOLDER_NAME}} folder after {{CLIENT_WAIT_TIMEOUT}}s`)
-\t\treturn nil
-\tend
-\tlocal remote = folder:WaitForChild(name, CLIENT_WAIT_TIMEOUT)
-\tif not remote or not remote:IsA("RemoteEvent") then
-\t\twarn(`[Net] remote {{name}} never arrived`)
-\t\treturn nil
-\tend
-\treturn remote
-end
+type UnreliableEvent<T...> = Event<T...>
 
-return Net
+type Function<T... = (), R... = ()> = Instance & {{
+	OnServerInvoke: ((player: Player, T...) -> R...)?,
+	InvokeServer: (self: Function<T..., R...>, T...) -> R...,
+}}
+
+-- RF = RemoteFunction, RE = RemoteEvent, URE = UnreliableRemoteEvent.
+-- selene: allow(unused_variable) -- RF and URE are used by the commented
+-- examples below; delete this line with them.
+local RF, RE, URE = TypedRemote.parent(remoteParent())
+
+local Network = {{
+	-- client -> server: a string, capped by the handler. Proves the round trip;
+	-- delete it once a real remote exists. If you need a reply you must wait
+	-- for, that is a RemoteFunction (see RF below), not this.
+	Ping = RE("Ping") :: Event<string>,
+
+	-- server -> all clients, unreliable: visual only (impact sparks, hit
+	-- flash). URE<T...>("Name") drops late packets on purpose - never gameplay.
+	-- Impact = URE("Impact") :: UnreliableEvent<Vector3>,
+}}
+
+-- A RemoteFunction, when a client genuinely needs an answer before continuing.
+-- The caller YIELDS until the server returns: give it a timeout at the call
+-- site, rate-limit it on the server, and never use it to change state.
+--   server: Network.GetServerTime.OnServerInvoke = function(player) return ... end
+--   client: local ok, t = pcall(function() return Network.GetServerTime:InvokeServer() end)
+-- Network.GetServerTime = RF("GetServerTime") :: Function<(), (number)>
+
+table.freeze(Network)
+
+return Network
 '''
 
 CONFIG = '''--!strict
@@ -332,15 +368,16 @@ LIFECYCLE = '''--!strict
 --
 --   Lifecycle.run({ require(script.Services.FlockService), ... }) -> services
 --
--- A module is `{ Name: string, Init: ((services) -> ())?, Start: ((services) -> ())? }`
--- plus whatever else it wants on its own table.
+-- A module is `{ Name: string, Init: ((services) -> any)?, Start: ((services) -> any)? }`
+-- plus whatever else it wants on its own table. A return value is allowed and
+-- ignored, which is also why pcall's (ok, err) pair types cleanly here.
 
 export type Services = { [string]: any }
 
 export type Module = {
 \tName: string,
-\tInit: ((services: Services) -> ())?,
-\tStart: ((services: Services) -> ())?,
+\tInit: ((services: Services) -> any)?,
+\tStart: ((services: Services) -> any)?,
 }
 
 local Lifecycle = {}
@@ -466,7 +503,7 @@ SERVICE = '''--!strict
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Net = require(ReplicatedStorage.Shared.Net)
+local Network = require(ReplicatedStorage.Shared.Network)
 
 local ExampleService = {{
 \tName = "ExampleService",
@@ -476,15 +513,17 @@ local ExampleService = {{
 --- exist before any client asks for them. Do NOT call another service from Init
 --- - its Init may not have run yet, and its Start certainly has not.
 function ExampleService.Init(_services: any)
-\tExampleService._ping = Net.server("Ping")
+\tExampleService._ping = Network.Ping
 end
 
 --- Start: everything on the list has run Init, so other services are safe to
 --- use now. Cross-service calls belong here and nowhere earlier.
 function ExampleService.Start(_services: any)
 \tlocal ping = ExampleService._ping
-\tping.OnServerEvent:Connect(function(player: Player, payload: unknown)
-\t\t-- Validate every client input. Type first, then range, then ownership.
+\tping.OnServerEvent:Connect(function(player: Player, payload: string)
+\t\t-- The type above is documentation, NOT a check: TypedRemote casts an
+\t\t-- Instance, and an exploiter can fire any value at it. Validate every
+\t\t-- client input anyway - type first, then range, then ownership.
 \t\tif type(payload) ~= "string" or #payload > 64 then
 \t\t\treturn
 \t\tend
@@ -510,7 +549,7 @@ CONTROLLER = '''--!strict
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Fusion = require(ReplicatedStorage.Packages.Fusion)
-local Net = require(ReplicatedStorage.Shared.Net)
+local Network = require(ReplicatedStorage.Shared.Network)
 local GameData = require(ReplicatedStorage.Shared.Data.GameData)
 local ScribeFusion = require(script.Parent.Parent.Vendor.ScribeFusion)
 
@@ -530,12 +569,16 @@ local ExampleController = {{
 }}
 
 function ExampleController.Start(_services: any)
-\tlocal ping = Net.client("Ping")
-\tif not ping then
-\t\t-- Fail inert: one dead feature, not a dead client.
-\t\treturn
-\tend
-\tping:FireServer("hello")
+\t-- No lookup, no nil check: Network built this table at require time, so the
+\t-- entry exists and its payload type is known. (If the server boot failed,
+\t-- Network already errored at require naming that, once.)
+\tNetwork.Ping:FireServer("hello")
+
+\t-- Server -> this client. OnClientEvent carries no Player argument, because
+\t-- the client already knows who it is.
+\t-- Network.Impact.OnClientEvent:Connect(function(position: Vector3)
+\t--\tspawnImpact(position)
+\t-- end)
 end
 
 return ExampleController
@@ -553,7 +596,7 @@ GAMEDATA = '''-- GameData - the ONE Scribe bundle: persistent player data, per-m
 --   - Round/match state shared by all players lives in ServerStore, written only
 --     by server Services.
 --   - Client -> server requests that change data are Data.Command handlers, not
---     RemoteEvents. Net.luau stays for transient gameplay events (effects, feeds).
+--     RemoteEvents. Network.luau stays for transient gameplay events (effects, feeds).
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -589,7 +632,10 @@ SCRIBE_FUSION = '''--!strict
 -- (Fusion is taken for parity with Scribe's own bridge signature; the scope
 -- already carries its methods.)
 
-type Accessor = {{ Observe: (any, (any) -> ()) -> () -> () }}
+-- Scribe accessors observe with ONE argument: accessor:Observe(fn) returns the
+-- disconnect function. (A two-argument signature here types as an argument-count
+-- mismatch — luau-lsp catches it.)
+type Accessor = {{ Observe: ((value: any) -> ()) -> () -> () }}
 
 return function(_Fusion: any, scope: any)
 \treturn function(accessor: any, initial: any?)
@@ -738,7 +784,7 @@ README = """# {title}
 3. **State goes through Scribe** (`src/shared/Data/GameData.luau`): saved player
    data, per-match `Session` values, round state in `ServerStore`, and
    client->server data requests as `Data.Command`s. Transient gameplay events
-   (effects, feeds) use `src/shared/Net.luau` (plain RemoteEvents).
+   (effects, feeds) use `src/shared/Network.luau` (one typed table, TypedRemote).
 4. **No framework.** A Service and a Controller are both just ModuleScripts with
    a `Name` and optional `Init`/`Start`, listed in dependency order in the boot.
    `Core/Lifecycle.luau` runs every `Init`, then every `Start`, and hands each
@@ -758,7 +804,7 @@ README = """# {title}
 ```
 src/shared/Core/        pure Luau, headless-tested   - no Instances
 src/shared/Config/      every design tunable         - data only
-src/shared/Net.luau     transient gameplay events    - plain RemoteEvents
+src/shared/Network.luau transient gameplay events    - one typed remote table
 src/shared/Data/        Scribe bundle (GameData)     - player data + round state
 src/client/UI/          generated Fusion pages (compose components only) - never hand-edited
 src/shared/UI/Components/ generated Fusion components (function(scope, props)) - never hand-edited
@@ -773,7 +819,7 @@ tests/                  *.spec.luau, headless        - `lune run test`
 
 ```sh
 rokit install                  # pinned tools (rokit.toml)
-wally install                  # Signal, Trove, Fusion, Scribe -> Packages/
+wally install                  # Signal, Trove, Fusion, Scribe, TypedRemote -> Packages/
 roxo serve                     # live-sync to Studio (auto-connects; fallback: rojo serve + Connect)
 lune run test                  # headless test suite
 selene src                     # lint
@@ -843,7 +889,7 @@ def main() -> int:
         write(mcp, json.dumps({"mcpServers": {"roxo": {"command": "roxo", "args": ["mcp"]}}}, indent=2) + "\n")
 
     write(root / "lune" / "test.luau", RUNNER.format(**fmt))
-    write(root / "src" / "shared" / "Net.luau", NET.format(**fmt))
+    write(root / "src" / "shared" / "Network.luau", NETWORK.format(**fmt))
     write(root / "src" / "shared" / "Config" / "GameConfig.luau", CONFIG.format(**fmt))
     write(root / "src" / "shared" / "Core" / "Health.luau", CORE.format(**fmt))
     write(root / "src" / "shared" / "Core" / "Lifecycle.luau", LIFECYCLE)

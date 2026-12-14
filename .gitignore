@@ -7,3 +7,6 @@ work/
 # the vfx texture library is ~250MB of PNGs rebuilt by sim/tex/lib/build_library.py
 # and the make_*.py generators. Track the generators, not their output.
 skills/roblox-vfx/sim/textures/
+
+# luau-lsp Roblox definitions cache, refreshed weekly at first run:
+skills/roblox-code/defs/

@@ -5,7 +5,8 @@
 -- offset before the stock camera runs, so nothing ever accumulates into the aim (no drift).
 -- Nothing else writes Camera.CFrame or FieldOfView during gameplay; a cutscene or VFX set-piece
 -- takes the camera with Suspend() or the LocalPlayer attribute "CameraOwner" (camera.md).
--- COPY TO src/client/Controllers/GameCamera.luau (drop ".client": Knit loads ModuleScripts only).
+-- COPY TO src/client/Controllers/GameCamera.luau (drop ".client": the client boot requires
+-- ModuleScripts only).
 -- Ideas ported from TabooHarmony/roblox-brain (MIT), roblox-camera, and
 -- gamedev-skills/awesome-gamedev-agent-skills (Apache-2.0), camera-systems (no code copied).
 
@@ -16,7 +17,6 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
-local Knit = require(ReplicatedStorage.Packages.Knit)
 local FeelConfig = require(ReplicatedStorage.Shared.Config.FeelConfig)
 local JuiceMath = require(ReplicatedStorage.Shared.Core.JuiceMath)
 
@@ -31,7 +31,7 @@ export type Mode = "Follow" | "Shoulder" | "LockOn"
 -- A layer returns (pitch, yaw, roll) in degrees and an FOV delta, for this frame only.
 export type Layer = (dt: number) -> (number, number, number, number)
 
-local GameCamera = Knit.CreateController({
+local GameCamera = {
 	Name = "GameCamera",
 	Mode = "Follow" :: Mode,
 	_returnMode = "Follow" :: Mode,
@@ -52,7 +52,7 @@ local GameCamera = Knit.CreateController({
 	_attrRelease = nil :: (() -> ())?,
 	_cursorFree = false,
 	_input = nil :: any,
-})
+}
 
 local function shortestDelta(from: number, to: number): number
 	return (to - from + 180) % 360 - 180
@@ -394,11 +394,13 @@ end
 
 -- Lifecycle --------------------------------------------------------------------------------------
 
-function GameCamera:KnitStart()
-	local okInput, input = pcall(function()
-		return Knit.GetController("InputActions")
-	end)
-	if okInput then
+function GameCamera.Start(services: any)
+	local self = GameCamera -- Lifecycle calls Start(services), not a colon method
+	-- InputActions is another controller: reach it through the services table, and
+	-- only in Start (its Init has run, its Start may not have - a Signal exists
+	-- either way, and connecting to one that fires later is safe).
+	local input = services.InputActions
+	if input then
 		self._input = input
 		input.Pressed:Connect(function(action: string)
 			if action == "LockOn" then

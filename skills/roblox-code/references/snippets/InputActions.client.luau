@@ -1,9 +1,11 @@
 --!strict
--- InputActions - gameplay reads ACTIONS ("Attack", "Dodge"), never keys. One Knit controller turns
--- keyboard/mouse, gamepad and touch into the same action presses, buffers presses, accumulates
--- look input for GameCamera, swaps touch buttons on PreferredInput, and rebinds at runtime.
+-- InputActions - gameplay reads ACTIONS ("Attack", "Dodge"), never keys. One plain controller
+-- turns keyboard/mouse, gamepad and touch into the same action presses, buffers presses,
+-- accumulates look input for GameCamera, swaps touch buttons on PreferredInput, and rebinds at
+-- runtime.
 -- COPY TO src/client/Controllers/InputActions.luau (drop ".client": Rojo makes a .client file a
--- LocalScript, and Knit.AddControllers only loads ModuleScripts).
+-- LocalScript, and the client boot only requires ModuleScripts, so a LocalScript here would
+-- silently never start).
 -- Bindings are key NAMES in Config/FeelConfig.Input.Actions, so they save as plain strings.
 -- Ideas ported from gamedev-skills/awesome-gamedev-agent-skills (Apache-2.0), input-systems, and
 -- TabooHarmony/roblox-brain (MIT), roblox-input (no code copied).
@@ -13,7 +15,6 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 
-local Knit = require(ReplicatedStorage.Packages.Knit)
 local Signal = require(ReplicatedStorage.Packages.Signal)
 local FeelConfig = require(ReplicatedStorage.Shared.Config.FeelConfig)
 local JuiceMath = require(ReplicatedStorage.Shared.Core.JuiceMath)
@@ -41,7 +42,7 @@ local RESERVED = {
 	LeftShift = true, -- shift lock, unless EnableMouseLockOption is off
 }
 
-local InputActions = Knit.CreateController({
+local InputActions = {
 	Name = "InputActions",
 	Pressed = Signal.new(), -- (action: string)
 	Released = Signal.new(), -- (action: string) - also fired on cancel
@@ -62,7 +63,7 @@ local InputActions = Knit.CreateController({
 	_buttons = {} :: { [string]: TextButton },
 	_gui = nil :: ScreenGui?,
 	_capture = nil :: ((device: string, name: string) -> ())?,
-})
+}
 
 local function nameOf(input: InputObject): string
 	if input.KeyCode ~= Enum.KeyCode.None then
@@ -330,7 +331,8 @@ end
 
 -- Lifecycle --------------------------------------------------------------------------------------
 
-function InputActions:KnitInit()
+function InputActions.Init(_services: any)
+	local self = InputActions -- Lifecycle calls Init(services), not a colon method
 	for action, b in CFG.Actions :: { [string]: Binding } do
 		self._bindings[action] =
 			{ Keys = table.clone(b.Keys), Pad = table.clone(b.Pad), Touch = b.Touch }
@@ -338,7 +340,8 @@ function InputActions:KnitInit()
 	self:_rebuildLookup()
 end
 
-function InputActions:KnitStart()
+function InputActions.Start(_services: any)
+	local self = InputActions
 	self:_buildTouchButtons()
 	self.Device = currentDevice()
 	if self._gui then

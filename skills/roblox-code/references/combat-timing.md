@@ -17,7 +17,7 @@ src/shared/Core/CombatWindows.luau        <- snippets/CombatWindows.luau (pure)
 tests/CombatWindows.spec.luau             <- snippets/CombatWindows.spec.luau
 src/shared/Config/CombatConfig.luau       <- snippets/CombatConfig.luau (every move)
 src/server/Services/CombatService.luau    <- the service below
-src/shared/Net.luau                       + "Attack", "HitClaim", "HitConfirm", "Impulse"
+src/shared/Network.luau                   + Attack, HitClaim, HitConfirm, Impulse
 ```
 
 The config is replicated on purpose: the client plays anticipation from the same numbers. The
@@ -98,8 +98,7 @@ Either way the server applies damage and knockback. The client-side query (a `Bl
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Knit = require(ReplicatedStorage.Packages.Knit)
-local Net = require(ReplicatedStorage.Shared.Net)
+local Network = require(ReplicatedStorage.Shared.Network)
 local CombatConfig = require(ReplicatedStorage.Shared.Config.CombatConfig)
 local CombatWindows = require(ReplicatedStorage.Shared.Core.CombatWindows)
 
@@ -112,22 +111,22 @@ type Swing = {
 	hit: { [Model]: boolean },
 }
 
-local CombatService = Knit.CreateService({
+local CombatService = {
 	Name = "CombatService",
 	_swings = {} :: { [Player]: Swing },
-})
+}
 
-function CombatService:KnitInit()
-	self._confirm = Net.server("HitConfirm")
-	self._impulse = Net.server("Impulse")
-	Net.server("Attack").OnServerEvent:Connect(function(player: Player, moveName: unknown)
-		self:_attack(player, moveName)
+--- Init: remotes already exist (Network built them at require time); connect
+--- here. No other service is touched until Start.
+function CombatService.Init(_services: any)
+	Network.Attack.OnServerEvent:Connect(function(player: Player, moveName: string)
+		CombatService:_attack(player, moveName)
 	end)
-	Net.server("HitClaim").OnServerEvent:Connect(function(player: Player, target: unknown)
-		self:_hit(player, target)
+	Network.HitClaim.OnServerEvent:Connect(function(player: Player, target: Model)
+		CombatService:_hit(player, target)
 	end)
 	Players.PlayerRemoving:Connect(function(player: Player)
-		self._swings[player] = nil
+		CombatService._swings[player] = nil
 	end)
 end
 
@@ -191,13 +190,13 @@ function CombatService:_hit(player: Player, target: unknown)
 		local dv = dir * data.Knockback + Vector3.new(0, data.Knockback * 0.3, 0)
 		local victim = Players:GetPlayerFromCharacter(target)
 		if victim then
-			self._impulse:FireClient(victim, dv) -- its owner applies it (Juice._onImpulse)
+			Network.Impulse:FireClient(victim, dv) -- its owner applies it (Juice._onImpulse)
 		else
 			targetRoot:ApplyImpulse(dv * targetRoot.AssemblyMass) -- server-owned NPC
 		end
 	end
 	-- Everyone else plays the juice from this; the attacker already played it on its own claim.
-	self._confirm:FireAllClients(char, target, data.Tier)
+	Network.HitConfirm:FireAllClients(char, target, data.Tier)
 end
 
 return CombatService

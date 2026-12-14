@@ -4,20 +4,20 @@
 -- to apply to its own character. Every effect is scaled by the player's settings (LocalPlayer
 -- attributes SettingShake 0..1, SettingReducedFlash, SettingReduceMotion), and shake/flash OFF are honoured.
 -- Shake and FOV go through GameCamera as a layer: Juice never writes the camera itself.
--- COPY TO src/client/Controllers/Juice.luau (drop ".client": Knit loads ModuleScripts only).
--- Needs "Impulse" declared in Net.luau (server -> ONE client: apply this knockback).
+-- COPY TO src/client/Controllers/Juice.luau (drop ".client": the client boot requires
+-- ModuleScripts only, so a LocalScript here would silently never start).
+-- Needs Impulse declared in Network.luau (server -> ONE client: apply this knockback).
 -- Ideas ported from gamedev-skills/awesome-gamedev-agent-skills (Apache-2.0), game-feel.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
-local Knit = require(ReplicatedStorage.Packages.Knit)
-local Net = require(ReplicatedStorage.Shared.Net)
+local Network = require(ReplicatedStorage.Shared.Network)
 local FeelConfig = require(ReplicatedStorage.Shared.Config.FeelConfig)
 local JuiceMath = require(ReplicatedStorage.Shared.Core.JuiceMath)
 
-local Juice = Knit.CreateController({
+local Juice = {
 	Name = "Juice",
 	_trauma = 0,
 	_time = 0,
@@ -29,7 +29,7 @@ local Juice = Knit.CreateController({
 	_flashes = {} :: { number },
 	_flashFrame = nil :: Frame?,
 	_stunGen = 0,
-})
+}
 
 -- Cosmetics never break gameplay (standing rule 4): every effect fails inert, and says so.
 local function safe(label: string, fn: () -> ())
@@ -249,23 +249,20 @@ function Juice:_sample(dt: number): (number, number, number, number)
 	return p, y, r, f
 end
 
-function Juice:KnitStart()
-	local okCam, camera = pcall(Knit.GetController, "GameCamera")
-	if okCam then
+function Juice.Start(services: any)
+	local self = Juice -- Lifecycle calls Start(services), not a colon method
+	local camera = services.GameCamera
+	if camera then
 		camera:SetLayer("Juice", function(dt: number)
 			return self:_sample(dt)
 		end)
 	else
 		warn("[Juice] no GameCamera controller: shake and FOV punch are off")
 	end
-	task.spawn(function()
-		local impulse = Net.client("Impulse")
-		if not impulse then
-			return -- fail inert: no knockback, everything else still works
-		end
-		impulse.OnClientEvent:Connect(function(payload: unknown)
-			self:_onImpulse(payload)
-		end)
+	-- Typed payload (Vector3); _onImpulse still sanity-checks it, because an
+	-- effect must fail inert rather than trust anything.
+	Network.Impulse.OnClientEvent:Connect(function(payload: Vector3)
+		self:_onImpulse(payload)
 	end)
 end
 

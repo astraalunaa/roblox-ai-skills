@@ -18,14 +18,14 @@ src/shared/Config/FeelConfig.luau          <- snippets/FeelConfig.luau (every nu
 src/client/Controllers/Juice.luau          <- snippets/Juice.client.luau
 src/client/Controllers/GameCamera.luau     <- snippets/GameCamera.client.luau (camera.md)
 src/client/Controllers/InputActions.luau   <- snippets/InputActions.client.luau (input.md)
-src/shared/Net.luau                        + "Impulse" (server -> ONE client), "HitConfirm"
+src/shared/Network.luau                    + Impulse (server -> ONE client), HitConfirm
 ```
 
 **Drop `.client` when copying a controller.** Rojo turns `X.client.luau` into a LocalScript, and
-`Knit.AddControllers` only loads ModuleScripts, so the controller would silently never start.
+the client boot `require`s ModuleScripts, so a LocalScript sitting in `Controllers/` is silently
+never required - no error, no controller.
 The contents copy unchanged. All of the above, plus `CombatService` from `combat-timing.md`,
-passed every gate in a fresh scaffold on 2026-12-02 (26 tests, type gate green, 9 advisory Knit
-union warnings). Juice needs GameCamera (it shakes through it); both need InputActions for
+passed every gate in a fresh scaffold on 2026-12-02 (26 tests, type gate green). Juice needs GameCamera (it shakes through it); both need InputActions for
 look input and the lock-on key.
 
 ---
@@ -69,11 +69,10 @@ wait a round trip for the server; 120 ms of freeze arriving 100 ms late feels li
 **victim and onlookers** play it from `HitConfirm`:
 
 ```lua
--- in the client's combat controller (KnitStart)
-Net.client("HitConfirm").OnClientEvent:Connect(function(attacker: unknown, target: unknown, tier: unknown)
-	if typeof(attacker) ~= "Instance" or typeof(target) ~= "Instance" or typeof(tier) ~= "string" then
-		return
-	end
+-- in the client's combat controller, Start(services)
+Network.HitConfirm.OnClientEvent:Connect(function(attacker: Model, target: Model, tier: string)
+	-- Typed, not validated: the server is the one that decided these. A malformed
+	-- payload here is our own bug, so let the effect pcall contain it.
 	if attacker == Players.LocalPlayer.Character then
 		return -- already played on our own claim
 	end

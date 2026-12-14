@@ -85,7 +85,8 @@ local release = GameCamera:Suspend("Cutscene") -- strips offsets now, stops writ
 release() -- resumes when the LAST owner releases; FOV back to BaseFov; Follow re-subjects
 ```
 
-- Code that cannot reach Knit (a roblox-vfx Studio kit, a cutscene engine LocalScript) uses the
+- Code that cannot reach the `services` table (a roblox-vfx Studio kit, a cutscene engine
+  LocalScript) uses the
   attribute instead: `LocalPlayer:SetAttribute("CameraOwner", "vfx")` takes it, setting it to
   `nil` or `""` gives it back. Wire this into a kit's camera actions before an ultimate plays its
   FOV punch, focus lines or cuts; otherwise the kit's driver and GameCamera both write the camera.

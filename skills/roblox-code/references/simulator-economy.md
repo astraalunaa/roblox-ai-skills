@@ -16,7 +16,7 @@ src/shared/Core/EconomyMath.luau        pure maths   <- references/snippets/Econ
 tests/EconomyMath.spec.luau             edges + pacing <- references/snippets/EconomyMath.spec.luau
 src/shared/Config/EconomyConfig.luau    every number (replicated: the client shows prices from it)
 src/server/Services/EconomyService.luau sessions, income tick, purchase handlers
-src/shared/Net.luau                     BuyUpgrade, BuyMax, Rebirth, OpenEgg, WalletChanged
+src/shared/Network.luau                 BuyUpgrade, BuyMax, Rebirth, OpenEgg, WalletChanged
 ```
 
 Copy both snippets unchanged. They pass all four gates in a fresh scaffold (checked
@@ -104,10 +104,10 @@ The server looks up the price, checks the balance, spends and grants **without y
 between**, so two requests cannot both pass one balance check.
 
 ```lua
-function EconomyService:KnitInit()
-	self._wallet = Net.server("WalletChanged") -- server -> ONE client: wallet snapshot
-	Net.server("BuyUpgrade").OnServerEvent:Connect(function(player: Player, upgradeId: unknown)
-		self:_buyUpgrade(player, upgradeId)
+function EconomyService.Init(_services: any)
+	-- server -> ONE client: wallet snapshot. Sent on change, never trusted back.
+	Network.BuyUpgrade.OnServerEvent:Connect(function(player: Player, upgradeId: string)
+		EconomyService:_buyUpgrade(player, upgradeId)
 	end)
 end
 
@@ -245,7 +245,7 @@ re-read the Creator Hub page "paid random items" before shipping):
 | Odds panel wrong after a one-per-player pet | owned outcome still in the list | filter both lists the same way |
 
 Where this differs from the source: `typeof` instead of `type` on remote payloads (see
-`traps.md`), remotes declared in `Net.luau` and wired in a Knit service, Config keys in
+`traps.md`), remotes declared in `Network.luau` and wired in a Service's `Init`, Config keys in
 PascalCase, and the Lune pacing calculator replaced by design-pinning specs. The source also
 points at Studio's own skills for ConfigService and AnalyticsService: now routed as
 `rbx-configs-experimentation` and `rbx-instrument-analytics` in `roblox-official-skills.md`.

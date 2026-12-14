@@ -1,8 +1,13 @@
 --!strict
 -- Purchases - the ONE ProcessReceipt for the place, plus game-pass ownership. Copy to
--- src/server/Purchases.server.luau (a Script, not a Knit service: ProcessReceipt must be set once,
--- by one server Script, and set IMMEDIATELY - a place with no callback auto-acknowledges
--- receipts, and an acknowledged receipt can never be fetched again).
+-- src/server/Services/PurchasesService.luau and list it in the server boot.
+--
+-- It is a Service, and its Init is where the callback goes: ProcessReceipt must be set ONCE, by
+-- one piece of server code, and IMMEDIATELY - a place with no callback auto-acknowledges
+-- receipts, and an acknowledged receipt can never be fetched again. Init runs before any other
+-- module's Start and before any player can purchase. The grant path reads DataService at CALL
+-- time (Start) rather than at boot, so a receipt arriving early returns NotProcessedYet instead
+-- of dereferencing a service that is not up yet.
 --
 -- Needs: src/shared/Core/ReceiptLedger.luau (pure, spec'd), src/shared/Config/StoreConfig.luau,
 -- and a DataService (datastores.md) with two methods:
@@ -16,7 +21,6 @@ local MarketplaceService = game:GetService("MarketplaceService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Knit = require(ReplicatedStorage.Packages.Knit)
 local ReceiptLedger = require(ReplicatedStorage.Shared.Core.ReceiptLedger)
 local StoreConfig = require(ReplicatedStorage.Shared.Config.StoreConfig)
 
@@ -67,15 +71,19 @@ end
 
 local HANDLERS = buildHandlers()
 
--- Waits for Knit, then for the player's profile, while the player is still here. ProcessReceipt
--- fires on JOIN for pending receipts, usually before the data has loaded, and has no timed retry:
--- returning NotProcessedYet now means "not until the next purchase or rejoin".
+-- Waits for DataService, then for the player's profile, while the player is still here.
+-- ProcessReceipt fires on JOIN for pending receipts, usually before the data has loaded, and has
+-- no timed retry: returning NotProcessedYet now means "not until the next purchase or rejoin".
+local PurchasesService = {
+	Name = "PurchasesService",
+	_data = nil :: any, -- DataService, set in Start
+}
+
 local function loadedProfile(player: Player): (any, Profile?)
-	local started = Knit.OnStart():await()
-	if not started then
-		return nil, nil
+	local DataService = PurchasesService._data
+	if not DataService then
+		return nil, nil -- boot has not reached Start yet; NotProcessedYet is the right answer
 	end
-	local DataService = Knit.GetService("DataService")
 	local deadline = os.clock() + StoreConfig.WaitForDataSeconds
 	while player.Parent == Players and os.clock() < deadline do
 		local profile = DataService:GetProfile(player)
@@ -119,17 +127,6 @@ local function processReceipt(receipt: { [string]: any }): Enum.ProductPurchaseD
 	return Enum.ProductPurchaseDecision.NotProcessedYet
 end
 
--- Set at the top level, synchronously, before anything yields.
-MarketplaceService.ProcessReceipt = function(
-	receipt: { [string]: any }
-): Enum.ProductPurchaseDecision
-	local ok, result = xpcall(processReceipt, debug.traceback, receipt)
-	if ok then
-		return result
-	end
-	warn(`[Purchases] receipt {receipt.PurchaseId} errored: {result}`)
-	return Enum.ProductPurchaseDecision.NotProcessedYet
-end
 
 -- Game passes ---------------------------------------------------------------------------------
 -- Ownership is mirrored onto a server-set attribute, Pass_<Name> = true/false. Attributes set by
@@ -175,19 +172,39 @@ local function refreshPasses(player: Player)
 	end
 end
 
--- Server-side only: the client copy of this event must never decide anything.
-MarketplaceService.PromptGamePassPurchaseFinished:Connect(
-	function(player: Player, passId: number, wasPurchased: boolean)
-		local name = passNameById[passId]
-		if not wasPurchased or not name then
-			return
+--- Init: register the singleton callbacks. This is the earliest server code that
+--- runs, and nothing here yields, so no purchase can slip past it.
+function PurchasesService.Init(_services: any)
+	MarketplaceService.ProcessReceipt = function(
+		receipt: { [string]: any }
+	): Enum.ProductPurchaseDecision
+		local ok, result = xpcall(processReceipt, debug.traceback, receipt)
+		if ok then
+			return result
 		end
-		player:SetAttribute(attributeFor(name), true)
-		print(`[Purchases] {player.UserId} bought pass {name}`)
+		warn(`[Purchases] receipt {receipt.PurchaseId} errored: {result}`)
+		return Enum.ProductPurchaseDecision.NotProcessedYet
 	end
-)
 
-Players.PlayerAdded:Connect(refreshPasses)
-for _, player in Players:GetPlayers() do
-	refreshPasses(player)
+	-- Server-side only: the client copy of this event must never decide anything.
+	MarketplaceService.PromptGamePassPurchaseFinished:Connect(
+		function(player: Player, passId: number, wasPurchased: boolean)
+			local name = passNameById[passId]
+			if not wasPurchased or not name then
+				return
+			end
+			player:SetAttribute(attributeFor(name), true)
+			print(`[Purchases] {player.UserId} bought pass {name}`)
+		end
+	)
 end
+
+--- Start: every module's Init has run, so DataService is a real table now.
+function PurchasesService.Start(services: any)
+	PurchasesService._data = services.DataService
+	for _, player in Players:GetPlayers() do
+		refreshPasses(player)
+	end
+end
+
+return PurchasesService

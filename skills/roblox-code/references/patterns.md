@@ -9,7 +9,7 @@ The shapes to copy. Each one exists because the alternative broke something.
 ```
 src/shared/Core/        pure Luau, headless-tested   - no Instances, no yielding
 src/shared/Config/      every design tunable         - data only
-src/shared/Net.luau     the one networking module    - plain RemoteEvents
+src/shared/Network.luau the one networking module    - one typed remote table
 src/server/Services/    server-authoritative logic   - plain Modules, Name + Init/Start
 src/client/Controllers/ input, camera, rendering     - plain Modules, Name + Init/Start
 tests/                  *.spec.luau                  - `lune run test`
@@ -52,7 +52,7 @@ local FlockService = {
 function FlockService.Init(_services: any)
 	-- Init: create things other code will look for. Remotes go here so they
 	-- exist before any client asks. Do NOT touch another service here.
-	FlockService._lost = Net.server("SheepLost")
+	FlockService._lost = Network.SheepLost
 end
 
 function FlockService.Start(services: any)
@@ -88,19 +88,16 @@ Same shape, on the client, with the same two phases.
 --!strict
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Net = require(ReplicatedStorage.Shared.Net)
+local Network = require(ReplicatedStorage.Shared.Network)
 
 local FlockController = {
 	Name = "FlockController",
 }
 
 function FlockController.Start(_services: any)
-	local lost = Net.client("SheepLost")
-	if not lost then
-		-- Fail inert. One dead feature, not a dead client.
-		return
-	end
-	lost.OnClientEvent:Connect(function(sheepId: number)
+	-- No lookup and no nil check: Network built this at require time. The
+	-- handler is where failure is contained - a bad payload draws nothing.
+	Network.SheepLost.OnClientEvent:Connect(function(sheepId: number)
 		-- Display only. The sheep is already gone on the server; this just
 		-- makes it look like it.
 		FlockController._playLossFeedback(sheepId)
@@ -114,25 +111,51 @@ return FlockController
 
 ---
 
-## Net
+## Network
 
-One module, every remote name declared as a union type, created on the server
-and awaited on the client with a timeout that returns nil rather than erroring.
-The scaffold ships a working copy; add one line per remote with a comment saying
-**who sends it, who receives it, and why it is separate from its neighbours**.
+One module, every remote in one **typed table**, created on the server at boot
+and awaited by the client. The scaffold ships a working copy; add one line per
+remote, with a comment saying **who sends it, who receives it, and why it is
+separate from its neighbours**.
+
+```lua
+-- src/shared/Network.luau
+local RF, RE, URE = TypedRemote.parent(remoteParent())
+
+local Network = {
+	-- client -> server: "I pulled the trigger", origin + direction. The server
+	-- decides what was hit; this is a request, not a result.
+	Fire = RE("Fire") :: Event<Vector3, Vector3>,
+	-- server -> ONE client: apply this knockback to your own character.
+	Impulse = RE("Impulse") :: Event<Vector3>,
+}
+```
 
 That comment is not decoration. On a real project, "server to the killer only"
 and "server to all clients" ended up as two remotes precisely because writing
 the comment surfaced that they were different audiences with different payloads.
 
-```lua
-export type EventName =
-	-- client -> server: "I pulled the trigger", origin + direction. The server
-	-- decides what was hit; this is a request, not a result.
-	"Fire"
-	-- server -> ONE client: apply this knockback to your own character.
-	| "Impulse"
-```
+Why `TypedRemote` and not `Instance.new("RemoteEvent")`: the entry is an
+`Event<Vector3>`, not an `Instance`, so `Impulse:FireClient(player, dir)` and
+`OnServerEvent:Connect(function(player, origin, direction) ... end)` are
+checked, and a wrong payload is a squiggle instead of a runtime nil.
+
+**The types are erased at runtime.** They document the contract; they do not
+enforce it. A client can fire anything at a typed remote, so the server still
+validates every payload: type, then range, then ownership.
+
+Two traps specific to this setup:
+
+- `TypedRemote.parent()` with **no argument** parents the remotes to
+  TypedRemote's own script, i.e. inside `Packages/`. Always pass the folder.
+- TypedRemote's exported types do not survive Wally's alias module (the alias
+  returns the inner module and re-exports nothing), so `Network.luau` restates
+  `Event` / `Function` / `UnreliableEvent` in a dozen lines. That is why the
+  casts read `:: Event<string>`, not `:: TypedRemote.Event<string>`.
+
+`check.py` reports a wrong payload as an **advisory**, not a failure - the type
+gate fails only on syntax, unknown globals, bad requires and deprecated APIs.
+Read `--verbose` when a remote misbehaves; do not expect the build to stop.
 
 ### RemoteEvent or RemoteFunction
 
@@ -141,10 +164,28 @@ returns, and if it never returns the thread hangs forever.
 
 | Case | Use |
 |---|---|
-| Player acts (fires, clicks, jumps) | RemoteEvent |
-| Server tells everyone something happened | RemoteEvent, `FireAllClients` |
-| Server tells one player something private | RemoteEvent, `FireClient` |
-| Client genuinely needs an answer before continuing | RemoteFunction, with a timeout |
+| Player acts (fires, clicks, jumps) | `RE(...) :: Event<...>` |
+| Server tells everyone something happened | same, `:FireAllClients(...)` |
+| Server tells one player something private | same, `:FireClient(player, ...)` |
+| Visual-only, a dropped packet is fine | `URE(...) :: UnreliableEvent<...>` |
+| Client genuinely needs an answer before continuing | `RF(...) :: Function<(), (T)>`, with a timeout |
+
+The typed function, both ends:
+
+```lua
+-- Network.luau
+GetServerTime = RF("GetServerTime") :: Function<(), (number)>,
+
+-- server service
+Network.GetServerTime.OnServerInvoke = function(_player: Player): number
+	return workspace:GetServerTimeNow()
+end
+
+-- client controller: InvokeServer yields, so give it a pcall and a timeout
+local ok, t = pcall(function()
+	return Network.GetServerTime:InvokeServer()
+end)
+```
 
 Never let a client invoke a RemoteFunction the server implements without
 rate-limiting it: one client in a loop stalls the thread for everyone.
