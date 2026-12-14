@@ -13,7 +13,7 @@
 --
 -- Wiring (the game's own Net owns the remote):
 --   Tutorials.start({
---       remote = Net.server("Tutorial"),
+--       remote = Network.Tutorial,
 --       context = Analytics.context,          -- onboarding step reached
 --       save = function(player) return DataService:Get(player) end,
 --       state = function(player, save) return { eggs = #save.eggs, ... } end,

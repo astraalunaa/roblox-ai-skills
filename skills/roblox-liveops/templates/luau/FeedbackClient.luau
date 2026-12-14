@@ -9,7 +9,7 @@
 -- needs no round trip. Sending does: the server cleans, filters, rate-limits
 -- and stores, and answers { ok, msg }.
 --
---   FeedbackClient.start({ remote = Net.client("Feedback"), open = function(gui) UiController:Open(gui) end })
+--   FeedbackClient.start({ remote = Network.Feedback, open = function(gui) UiController:Open(gui) end })
 
 local Players = game:GetService("Players")
 local ProximityPromptService = game:GetService("ProximityPromptService")

@@ -10,7 +10,7 @@
 -- card stays up for Liveops.Tutorials.cardSeconds or until OK is pressed. It is
 -- an overlay, not a page, so it never closes what the player has open.
 --
---   TutorialClient.start({ remote = Net.client("Tutorial") })
+--   TutorialClient.start({ remote = Network.Tutorial })
 --
 -- `holdWhile` (optional) delays the card while it returns true, and the card's
 -- time starts when it shows. Pass the battle screen's state: the server ends a

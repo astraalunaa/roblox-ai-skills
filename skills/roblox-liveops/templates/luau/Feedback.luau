@@ -16,7 +16,7 @@
 -- stored. Read them with roblox-liveops/scripts/feedback_report.py.
 --
 -- Wiring (the game's own Net owns the remote):
---   Feedback.start({ remote = Net.server("Feedback"), context = Analytics.context })
+--   Feedback.start({ remote = Network.Feedback, context = Analytics.context })
 -- Remote payloads: C->S (text: string)   S->C ({ ok: boolean, msg: string })
 
 local DataStoreService = game:GetService("DataStoreService")
