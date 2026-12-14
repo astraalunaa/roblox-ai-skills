@@ -308,6 +308,25 @@ def p6_overlap(m, tol=0.01, joint=1.0):
         for j in range(i + 1, len(bs)):
             if is_decor(bs[i]) or is_decor(bs[j]):
                 continue
+            # AN INVISIBLE BARRIER IS MEANT TO OVERLAP WHAT IT SEALS. SKILL.md's boundary rule
+            # is "one box per side, overlapping at the corners", and a zone wall must run INTO
+            # the side wall or its end is a gap. One map failed P6 on 26 such
+            # junctions, every one an invisible collision volume nobody can see. Scoped to a pair
+            # where one box is a declared, invisible barrier; visible geometry is still judged.
+            if any(b.meta.get("barrier") and not b.visible for b in (bs[i], bs[j])):
+                continue
+            # GROUND SLABS STACKED INTO EACH OTHER ARE ONE FLOOR: a 160-stud hub slab sits 0.1 studs proud of four 230-stud grove slabs,
+            # all 4 studs thick, so their volumes overlap by 3.9 while the walking surface steps
+            # 0.1. What a player meets is the TOP, so two ground/spawn surfaces whose tops are
+            # within the 1-stud joint are a joint, however deep the slabs below them run.
+            gr = ("ground", "spawn_pad")
+            if all(any(rr in b.roles for rr in gr) for b in (bs[i], bs[j])):
+                ta = bs[i].centre[1] + bs[i].size[1] / 2
+                tb = bs[j].centre[1] + bs[j].size[1] / 2
+                if abs(ta - tb) <= joint and boxes_overlap(bs[i], bs[j], tol):
+                    joints.append(f"{bs[i].name} and {bs[j].name}: ground surfaces joined "
+                                  f"(tops {ta:.2f} / {tb:.2f})")
+                    continue
             if boxes_overlap(bs[i], bs[j], tol):
                 d = penetration_depth(bs[i], bs[j])
                 line = f"{bs[i].name} and {bs[j].name} overlap by {d:.2f} studs"
@@ -423,6 +442,12 @@ def p8_symmetry(m, tol=0.05):
                         for b in members)
         gaps = [(angles[(i + 1) % len(angles)] - angles[i]) % 360.0
                 for i in range(len(angles))]
+        # A CLUSTER FAR FROM THE ORIGIN IS NOT A RING ABOUT IT (a region built at
+        # z = 600): four spawns in a straight 42-stud column sat 580-622 studs out, inside the loose 15%
+        # radius tolerance, and failed as "an uneven ring" spanning 0.3 degrees. A ring about the origin
+        # subtends a real arc; members spanning under 45 degrees are a group seen from afar.
+        if 360.0 - max(gaps) < 45.0:
+            continue
         want = 360.0 / len(angles)
         bad_angle = max(abs(g - want) for g in gaps) > 1.0
         bad_radius = spread > tol

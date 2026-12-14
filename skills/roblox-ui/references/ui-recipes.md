@@ -82,6 +82,48 @@ dp/pt values map to about 1.7-2x design px.
 | Primary action | - | one or two prominent buttons per view; destructive never primary | one accent button per window |
 | Layout | adapt per window size | design for 16:10, 19.5:9, 4:3 | ScaleLayout + device previews |
 
+## 11. What Roblox added in 2025-26, and what public guides teach
+
+Read from the DevForum announcements themselves, with the property names and types checked against
+rbx-dom's reflection database (v745). Every row here is LIVE (publishable) unless marked.
+
+| Feature | Released | Properties | What it replaces |
+|---|---|---|---|
+| **UIShadow** | 2026-06-23 | `BlurRadius` UDim (up to 1000), `Color`, `Transparency`, `Offset` UDim2, `Spread` UDim2, `ZIndex` (negative only), `Enabled`; several per element; does not affect layout | the duplicate Shadow frame (which needed a wrapper so a UIListLayout would not lay it out) |
+| UIShadow upgrade | 2026-11-05 | `Mode` = `ApplyShadowMode.Text` (shadow follows the glyphs), `Inset` (shadow inside: wells, pressed states), `ShowBehindParent = false` (knockout, for glass), a child `UIGradient` tints the shadow | text-shadow hacks, recessed-slot images |
+| **Per-corner radius** | 2026-06-23 | `UICorner.TopLeftRadius/TopRightRadius/BottomRightRadius/BottomLeftRadius` (UDim); `CornerRadius` sets all four. Do not set both in one StyleRule | tab headers, speech bubbles, one-sided callouts as images |
+| **UIStroke improvements** | 2025-12-04 | `BorderStrokePosition` Outer (default) / Center / Inner; `BorderOffset` UDim; `StrokeSizingMode` FixedSize / ScaledSize; **multiple border strokes per object** (only one contextual); give stacked strokes different `ZIndex` or their order is undefined; keep under ~300 on screen | the invisible frames used for layered outlines; the skill's old Highlight frame |
+| **UIGradient types** | 2026-10-29 | `Type` Linear / Radial / Conical / Elliptical, `TileMode` Clamp / Repeat / Mirror, `Scale`. Radial and Elliptical: time 0 is the centre. Known issue at release: banding on dark gradients | glow images, radial progress rings (Conical), vignettes |
+| **ClipsDescendants clips rotated children** | phase 2 on 2026-09-24, permanent from November 2026 | `StarterGui.ClipsDescendantsSupportsRotation` (being removed). A rotated PARENT still cannot clip its children unless it is inside a CanvasGroup | trap #3 in SKILL.md, now mostly gone |
+| **ParticleEmitter2D** | **STUDIO BETA 2026-11-19, cannot publish** | Rate, Speed, SpreadAngle, Acceleration, Drag, Lifetime, Color/Size/Transparency sequences, Squash, flipbooks, `:Emit(n)` | 3D ParticleEmitter in screen space, hand-made flipbooks |
+| **UI Styling** | 2026-01-20 (StyleQuery 2026-04-09, transitions 2026-05-21) | StyleSheet + StyleRule, `$Token`s, themes, `:hover`, `.tag` selectors, StyleLink | per-instance property copies; a re-skin becomes a theme swap |
+
+Rare caveats from the release notes:
+- A UIStroke with `LineJoinMode` Bevel or Miter on an element that has a UICorner is forced to Round. This
+  is a border-stroke issue; the skill's Bevel is on CONTEXTUAL text strokes.
+- UIShadow looks jagged on elements with a large corner radius.
+- Keep under ~100 UIShadows on screen.
+- **Rojo**: 7.4.1 and 7.6.1 both refuse a `.model.json` with these properties (measured). The Luau builder
+  works today. `ui_build.py` warns when a model needs a newer Rojo.
+
+**From public UI guides**:
+
+| Claim | Source | Status |
+|---|---|---|
+| A bright INNER rim, 3-5px at 1080p, in a lighter tint of the face's own colour (bright yellow on gold, not white), is on every coloured face | cartoony and stud Figma guides | EXAMPLE. The old inset Highlight frame failed because of its GAP; the native Inner stroke is flush. Now `"rim"` |
+| Hard text shadow: offset Y 3-4, blur 0, black at 100% | a stud-style guide | EXAMPLE. Now `"textShadow"` |
+| Text stroke scales with text size: about 5 on titles, 3 on buttons, 2 on small labels | two guides | EXAMPLE. Set `textStroke` per label; the theme default is a heading value |
+| Text stroke join: Round (one guide) vs Miter fine (another) vs Bevel (this file, section 2) | conflicting | UNSETTLED. Keep Bevel until a Studio render of small stroked text compares the three |
+| Official Roblox button: stroke white Thickness 4 Transparency 0.5 Border, CornerRadius 0.2, UIPadding 0.1, MaxTextSize 40, AutoButtonColor off when a custom hover exists | Roblox Creators "How to style your UI" | EXAMPLE (Roblox's own demo). A translucent light rim is a valid premium look |
+| Rounded progress bar: the track is a CanvasGroup with the fill inside, or a small fill pokes out as a pill | a UI tips guide | EXAMPLE |
+| `UIGradient` on text MULTIPLIES TextColor3: set the text white for the gradient to show | an icon guide | consistent with the skill's own white-under-gradient rule |
+| Gloss = a translucent white band over the top ~35% of a face, not a stroke | a UI guide | observed |
+| Hover grow `TweenInfo.new(0.3, Back, Out)`, return `TweenInfo.new(0.15, Sine, Out)`; hover and click sounds on every button | a button-motion guide | one guide's numbers; the theme's motion values stay the default |
+| Menus slide up from Y 1.2 in 0.15-0.2s, Back easing, with a background blur | a UI guide | OPINION. Many games open menus instantly; offer as an option only |
+| Battlegrounds games: dark translucent circles/pills with white icons as the top-left meta buttons (TopbarPlus) | a battlegrounds UI guide | observed |
+
+---
+
 ## Sources
 
 - Roblox DevForum: *Designing UI: Tips and Best Practices* (Roblox Engine UI
