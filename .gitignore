@@ -2,3 +2,8 @@ LOCAL.md
 __pycache__/
 *.pyc
 work/
+
+# Generated at first run by the skill's own builders, never shipped upstream:
+# the vfx texture library is ~250MB of PNGs rebuilt by sim/tex/lib/build_library.py
+# and the make_*.py generators. Track the generators, not their output.
+skills/roblox-vfx/sim/textures/

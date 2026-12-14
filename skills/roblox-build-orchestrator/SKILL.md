@@ -177,7 +177,8 @@ The Roblox DataModel is single shared mutable state. Two agents doing
 `execute_luau` concurrently is the conflicting-writes failure in its purest form,
 and it is a failure shape that has already happened twice in practice: the
 robloxstudio-mcp duplicate-server timeout deadlock, and the Rojo double-connection
-duplicates that killed every Knit controller. Exactly one MCP server is the rule.
+duplicates that make `require` silently pick one of two identical modules. Exactly
+one MCP server is the rule.
 
 So:
 

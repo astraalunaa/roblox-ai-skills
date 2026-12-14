@@ -24,14 +24,19 @@ will not be caught by running the game unless a human plays exactly that path.
 
 ---
 
-## Two Rojo connections duplicate every new file
+## Two Rojo/Roxo connections duplicate every new file
 
 Two or more connected Rojo plugin sessions create each **new** file twice.
-Duplicate ModuleScripts appear, `Knit.AddControllers` throws on the duplicate
-name, and every controller dies at once - so the symptom is "all my systems
-stopped", not "there is a duplicate file".
+Duplicate ModuleScripts appear, and because the boot requires modules **by name**
+(`script.Controllers.ExampleController`), a doubled folder gives `require` two
+children of that name and it runs one of them - possibly not the one you edited.
+The symptom is "all my changes stopped taking effect", not "there is a duplicate
+file". `Lifecycle.run` still catches two modules listed under one `Name`, but it
+cannot see a duplicate that replaced a file.
 
-*Fix:* one `rojo serve`, one plugin connect. After adding new files, count them
+*Fix:* one server, one plugin connect. With Roxo, run `roxo sessions` before
+starting a server and check `clientCount: 1` in `roxo status`; two servers that
+both match a place make the plugin connect to neither. After adding new files, count them
 in Studio before debugging anything else.
 
 ---
@@ -41,6 +46,10 @@ in Studio before debugging anything else.
 An unaccepted "Would you like to connect?" notification in Studio blocked syncing
 for an entire session while the TCP connection looked established from outside.
 Every edit went nowhere and every theory about why was wrong.
+
+Roxo auto-connect removes that prompt for places listed in `servePlaceIds`, and
+`roxo wait --for studio` waits for a real subscription. That is the first rung
+now, but it does not replace the stamp below.
 
 *Fix:* the scaffold puts a **build stamp** in both boot scripts:
 
@@ -55,14 +64,29 @@ line you just wrote proves the same thing without a playtest.
 
 ---
 
-## A Knit method named like its cache field returns the function
+## A field and a method sharing a name are one slot
 
-If a service has a field `self.Foo` and a method `:Foo()`, the lookup resolves to
-the method. The caller gets a function where it expected data, type-checking is
-happy, and the failure surfaces somewhere unrelated.
+If a service has a field `FlockService.Foo` and a method `FlockService:Foo()`,
+the lookup resolves to whichever was assigned last, and the caller getting a
+function where it expected data type-checks fine and fails somewhere unrelated.
 
-*Fix:* prefix internal state with an underscore. `self._foo` and `:Foo()` cannot
-collide.
+*Fix:* prefix internal state with an underscore. `FlockService._foo` and
+`FlockService:Foo()` cannot collide.
+
+---
+
+## A `services` lookup for an unlisted module is nil, silently
+
+`services.Foo` exists only because the boot listed `Foo`. There is no folder scan
+to fall back on, so a new service that nobody added to the boot list is nil at
+every use site, and the first symptom is an index error far from the cause.
+
+*Fix:* adding a Service means adding a line to the boot list, in dependency
+order. If a lookup reads odd, grep the boot before anything else:
+
+```bash
+grep -n "Lifecycle.run" -A10 src/server/init.server.luau
+```
 
 ---
 

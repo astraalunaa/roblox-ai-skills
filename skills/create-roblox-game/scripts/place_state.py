@@ -90,7 +90,48 @@ $found | ForEach-Object { Write-Output $_ }
 """
 
 
+def titles_macos() -> list[str]:
+    """macOS has no powershell (FileNotFoundError crashed preflight, 2026-11-07).
+
+    Studio's process is `RobloxStudio` here. Reading its windows needs Accessibility
+    permission; without it osascript errors, and that must NOT read as "Studio is not
+    running", so a denied read raises rather than returning an empty list.
+    """
+    if subprocess.run(["pgrep", "-x", "RobloxStudio"], capture_output=True).returncode != 0:
+        return []
+    out = subprocess.run(
+        ["osascript", "-e", 'tell application "System Events" to get name of every window of process "RobloxStudio"'],
+        capture_output=True, text=True, timeout=30,
+    )
+    if out.returncode != 0:
+        raise RuntimeError(f"cannot read Studio window titles: {out.stderr.strip()}")
+    names = [t.strip() for t in out.stdout.split(",") if t.strip()]
+    # Normalise to the Windows title shape parse() expects.
+    return [t if "Roblox Studio" in t else f"{t} - Roblox Studio" for t in names if ".rbxl" in t or "Place" in t]
+
+
+def titles_linux() -> list[str]:
+    """Linux runs Studio under Wine (e.g. Vinegar), often inside a Wine virtual desktop,
+    so its window titles are not visible to the host window manager and there is no
+    powershell (2026-11-22: preflight failed with "No such file or directory: 'powershell'").
+
+    Studio not running -> []. Running -> raise, so the row says to confirm by hand
+    (File > Save to File, or check game.PlaceId through the Studio MCP's get_place_info)
+    instead of guessing either way.
+    """
+    if subprocess.run(["pgrep", "-f", "RobloxStudioBeta"], capture_output=True).returncode != 0:
+        return []
+    raise RuntimeError(
+        "Studio runs under Wine; its window titles cannot be read from Linux. "
+        "Confirm by hand that the place is saved to a file or published (get_place_info placeId != 0)"
+    )
+
+
 def titles() -> list[str]:
+    if sys.platform == "darwin":
+        return titles_macos()
+    if sys.platform.startswith("linux"):
+        return titles_linux()
     out = subprocess.run(
         ["powershell", "-NoProfile", "-NonInteractive", "-Command", TITLE_PS],
         capture_output=True, text=True, timeout=90,
@@ -121,7 +162,10 @@ def resolve_place_id(cli_value: str | None) -> int:
 
 def state(place_id: int = 0) -> tuple[bool, str, list[dict]]:
     """(ok, one-line detail, per-window states). Shared with preflight.py."""
-    found = titles()
+    try:
+        found = titles()
+    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+        return False, f"could not read Studio's windows: {e}", []
     if not found:
         return True, "Studio not running (nothing to check yet)", []
     states = [parse(t, place_id) for t in found]

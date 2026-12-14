@@ -253,7 +253,12 @@ def p5_sightlines(m, r, sample=180, seed=7):
     if not cfg:
         return Check("P5", "Sightlines", INFO, "no sightline band declared")
     eye = m.profile.get("eyeHeight", 4.5)
-    nodes = [n for c in r.components for n in c.nodes]
+    # REACHABLE NODES ONLY. Sampling every component let surfaces nobody can
+    # stand on vote: on Balloon Wars' Sky Harbor the top of the ceiling lid
+    # (y 222, above the play volume) was 11,466 of 12,342 nodes, so P5 measured
+    # the view across an empty roof and called the arena 99.7% open.
+    nodes = [n for c in r.components for n in c.nodes
+             if r.status.get(n.box, reach.NO) != reach.NO]
     if len(nodes) < 4:
         return Check("P5", "Sightlines", INFO, "too few standable nodes to sample")
     rng = random.Random(seed)
@@ -353,6 +358,33 @@ def p7_roles(m):
 # P8 symmetry
 # --------------------------------------------------------------------------
 
+def _rotational_fold(members, tol):
+    """Largest k (2..n, k divides n) such that rotating every member's centre by
+    360/k about the Y axis lands on another member's centre (within tol), with
+    a matching footprint orientation. 1 if there is none."""
+    n = len(members)
+    pts = [(b.centre[0], b.centre[2], b.yaw % 180.0, b) for b in members]
+    for k in range(n, 1, -1):
+        if n % k:
+            continue
+        a = math.radians(360.0 / k)
+        ca, sa = math.cos(a), math.sin(a)
+        ok = True
+        for x, z, yaw, b in pts:
+            rx, rz = x * ca - z * sa, x * sa + z * ca
+            # a non-square footprint must turn with the rotation
+            square = abs(b.size[0] - b.size[2]) < 1e-6
+            want_yaw = (yaw + 360.0 / k) % 180.0
+            if not any(math.hypot(rx - x2, rz - z2) <= tol + 1e-6
+                       and (square or min(abs(y2 - want_yaw), 180.0 - abs(y2 - want_yaw)) < 0.5)
+                       for x2, z2, y2, _ in pts):
+                ok = False
+                break
+        if ok:
+            return k
+    return 1
+
+
 def p8_symmetry(m, tol=0.05):
     """Groups congruent parts by size and checks that copies sitting at the same
     radius are EQUALLY SPACED in angle. Catches the hand-placed-and-nearly-right
@@ -394,6 +426,20 @@ def p8_symmetry(m, tol=0.05):
         want = 360.0 / len(angles)
         bad_angle = max(abs(g - want) for g in gaps) > 1.0
         bad_radius = spread > tol
+        # A RING IS NOT THE ONLY SYMMETRY. Balloon Wars' Sky Harbor is
+        # point-symmetric ((x, z) -> (-x, -z)): every island has a twin through
+        # the origin. Each island's rim stones are congruent, at one height and
+        # within 15% of one radius, so they were read as a badly spaced ring and
+        # failed - 50 groups whose gaps were all [a, 180-a, a, 180-a], i.e.
+        # exactly 2-fold symmetric. So before failing, ask whether the set maps
+        # onto itself under a rotation by 360/k for some k >= 2 (k = n is the
+        # even ring above). A hand-scattered ring has no such rotation and still
+        # fails (verify_map.py's "scattered symmetric ring" sabotage).
+        fold = _rotational_fold(members, tol) if (bad_angle or bad_radius) else len(members)
+        if (bad_angle or bad_radius) and fold >= 2:
+            rows.append(f"{names}: not one ring, but a {fold}-fold symmetric set of "
+                        f"{len(members)} (maps onto itself under {360 // fold} degree rotation)")
+            continue
         if bad_angle or bad_radius:
             why = []
             if bad_angle:

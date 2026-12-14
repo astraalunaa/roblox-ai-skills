@@ -27,8 +27,9 @@ SKILLS = [
 # tool -> (needed by, how to get it)
 TOOLS = {
     "python": ("everything", "https://www.python.org/downloads/ (3.11 or newer)"),
-    "rojo": ("roblox-code, create-roblox-game", "https://rojo.space (or install with rokit/aftman)"),
-    "wally": ("roblox-code (packages such as Knit)", "https://wally.run"),
+    "rojo": ("roblox-code, create-roblox-game", "Roxo (drop-in Rojo): rokit add rbxrootx/roxo-mcp, pinned as both roxo and rojo; plain rokit add rojo-rbx/rojo also works"),
+    "roxo": ("create-roblox-game sync (optional: auto-connect + MCP)", "rokit add rbxrootx/roxo-mcp roxo, then roxo plugin install"),
+    "wally": ("roblox-code (packages such as Fusion and Scribe)", "https://wally.run"),
     "lune": ("roblox-code (headless tests)", "https://lune-org.github.io/docs"),
     "selene": ("roblox-code (lint)", "https://github.com/Kampfkarren/selene"),
     "stylua": ("roblox-code (format)", "https://github.com/JohnnyMorganz/StyLua"),

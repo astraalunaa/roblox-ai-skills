@@ -1,27 +1,10 @@
-"""The component kit. This file IS the design language.
+"""The component kit: the design language. Projects supply content; every page
+builds its pieces from these functions so a set of screens reads as one game.
 
-    from ui_kit import pill, window, shop_tile, slot, bar, toggle, slider
-
-A project supplies CONTENT - which crops, which quests, which prices. It should
-never re-decide what a button looks like, because the thing that makes a set of
-screens read as one game is that the tile on the shop page and the slot in the
-inventory were built by the same function.
-
-Every construction here traces to a measured value in references/ui-recipes.md.
-Where a number looks arbitrary it is not: it came off a Roblox staff post or a
-community guide.
-
-THE RULES THIS KIT ENFORCES SO THE CALLER CANNOT GET THEM WRONG
-
-  - dark text on a light panel gets NO stroke. The theme's stroke of 4 is a
-    HEADING value; on 24px brown body text it reads as mud.
-  - a price is green and carries the currency icon. Stated as a convention in the
-    source, not a preference.
-  - a progress fill carries no outline. At a 22px bar the 5px dark stroke eats the
-    fill entirely and a COMPLETED quest renders as an empty bar.
-  - a window is one frame, modal, with the close button declared as an overhang so
-    the overflow check does not cry wolf about it.
-  - grid cells carry an aspect constraint, or tiles distort on another screen.
+Values are tokens (SPACE, TYPE, TOUCH_H, ...); the basis is references/ui-recipes.md.
+Built in: dark text on light panels has no stroke, prices are green with the
+currency icon, progress fills have no outline, grid cells carry an aspect,
+a settings row is the touch target, corners resolve in ui_build ("auto").
 """
 
 from __future__ import annotations
@@ -39,16 +22,67 @@ def load_theme(path=None) -> dict:
 
 # --------------------------------------------------------------------- primitives
 
-# Text colours are THEME NAMES, never literals.
-#
-# Found by a replication test: building a dark sci-fi UI from this kit produced
-# perfect layout with UNREADABLE item names, because shop_tile had INK
-# hardcoded - a brown chosen for a cream panel. Any component that names a
-# colour literally is only portable to the theme it was written against.
+# Text colours are theme NAMES, never literals, so components work on any theme.
 INK = "ink"          # dark text, for use on a light panel
 INK_SOFT = "inkSoft"  # the same, de-emphasised
 ON_DARK = "onDark"    # light text, for use on a saturated or dark panel
 LIGHT_TEXT = {ON_DARK, "#FFFFFF", "#FFF", "white"}
+
+
+# ------------------------------------------------------------------ tokens
+# Design px at the 1280x720 reference: ~0.6pt on a small phone, 1.5px on 1080p,
+# roughly Material 3 dp doubled. Use the names, not numbers.
+SPACE = {"xxs": 4, "xs": 8, "sm": 12, "md": 16, "lg": 24, "xl": 32, "xxl": 48}
+
+# Text roles: (font px, label box height). Body is ~35% of a row.
+TYPE = {
+    "title": (44, 56),     # window titles
+    "heading": (36, 44),   # section headers inside a page
+    "body": (32, 40),      # row labels, item names
+    "label": (28, 36),     # values, captions, secondary text, segment options
+}
+
+# Smallest tappable size: 44pt on a 640x360 phone drawn at 0.5 x 1.2 = 0.6.
+# (An --layout offset page has no phone boost and needs 88.)
+TOUCH_H = 76
+ROW_H = TOUCH_H + 12   # 88: a settings/list row; the row is the touch target
+CHIP_INSET = 6         # the ring of track round a switch knob or selector chip
+WINDOW_PAD = SPACE["xl"]   # inside a modal window (M3 dialog: 24dp)
+# Window heights come from window_height() and stay <= MODAL_MAX_H: on a 2:1
+# phone a holder draws at 1.2 x 2H/1280, so 533 design px fill the screen.
+WINDOW_W = {"sm": 560, "md": 760, "lg": 960}
+MODAL_MAX_H = 520
+SCROLLBAR = SPACE["xs"]
+ROW_PAD = [6, SPACE["lg"]]   # [vertical, horizontal]; the row's own content sets the inset
+
+
+def apply_theme_tokens(theme: dict) -> None:
+    """Let ONE theme file carry spacing and type as well as colour (added
+    2026-11-26, Last One Standing S10: "a restyle must be a theme edit plus a
+    rebuild"). Optional theme keys:
+
+        "spacing": {"md": 20, ...}          overrides SPACE entries
+        "type":    {"body": [30, 40], ...}  overrides TYPE (font px, box px)
+
+    TOUCH_H is NOT themeable: it is the 44pt accessibility floor, and kit
+    functions bind it as a default argument at import time.
+
+    Updates the dicts IN PLACE, so every kit function (which reads them at call
+    time) picks the new values up. Call it once, before building any page.
+    """
+    for k, v in (theme.get("spacing") or {}).items():
+        if k in SPACE and isinstance(v, (int, float)) and v >= 0:
+            SPACE[k] = int(v)
+    for k, v in (theme.get("type") or {}).items():
+        if k in TYPE and isinstance(v, (list, tuple)) and len(v) == 2:
+            TYPE[k] = (int(v[0]), int(v[1]))
+
+
+def text(t, role="body", w=None, colour=None, align="left", **kw):
+    """A label sized by ROLE. w=None fills the parent's width."""
+    font, box = TYPE[role]
+    size = kw.pop("size", None) or ([1, 0, 0, box] if w is None else [0, w, 0, box])
+    return label(t, size, colour or INK, align=align, scale=round(font / box, 3), **kw)
 
 
 def label(text, size, colour=ON_DARK, align="center", scale=0.62, **kw):
@@ -92,11 +126,11 @@ def pill(name, icon_name, text, w=196, h=56, colour="panel"):
     two-element row.
     """
     return {"type": "panel", "name": name, "colour": colour,
-            "size": [0, w, 0, h], "padding": 9,
+            "size": [0, w, 0, h], "padding": [8, 12],
             "layout": row_layout(8),
-            "children": [icon(icon_name, [0, h - 18, 0, h - 18]),
-                         label(text, [0, w - h - 14, 0, h - 22], INK,
-                               align="left", scale=0.95)]}
+            "children": [icon(icon_name, [0, h - 16, 0, h - 16]),
+                         label(text, [0, w - h - 16, 0, h - 16], INK,
+                               align="left", scale=0.8)]}
 
 
 def bar(value, w, h=26, colour="green", track="slot"):
@@ -127,14 +161,16 @@ def button(name, colour, size, children=None, **kw):
             "children": children or [], **kw}
 
 
-# The minimum height for anything tappable, at the 1280x720 reference. 44pt on a
-# 640x360 phone means 44/0.5 = 88px here. verify_ui derives and enforces it.
-TOUCH_H = 88
 
 
-def text_button(name, text, colour, w, h=TOUCH_H, scale=0.42):
-    return button(name, colour, [0, w, 0, h],
-                  [label(text, [1, 0, 1, 0], scale=scale)])
+def text_button(name, text_, colour, w=None, h=TOUCH_H, role="body"):
+    """A button with a caption. w=None fills the parent's width (an action bar
+    button); the caption is the `role` type size, white with the text stroke."""
+    font, box = TYPE[role]
+    return button(name, colour, [1, 0, 0, h] if w is None else [0, w, 0, h],
+                  [label(text_, [1, 0, 0, box], scale=round(font / box, 3),
+                         pos=[0, 0, 0.5, 0], anchor=[0, 0.5])],
+                  padding=[0, SPACE["md"]])
 
 
 def icon_button(name, icon_name, colour, side=TOUCH_H, pad=16, opens=None):
@@ -157,30 +193,141 @@ def price_button(text, w, h=TOUCH_H, currency="coin"):
     and the currency icon is there so it is instantly clear what is being spent.
     """
     return button("Buy", "green", [0, w, 0, h], [
-        icon(currency, [0, h - 20, 0, h - 20]),
-        label(text, [0, w - h - 24, 0, h - 18], scale=0.9)],
-        padding=7, layout=row_layout(6, align="center"))
+        icon(currency, [0, h - 32, 0, h - 32]),
+        label(text, [0, w - h - 16, 0, h - 24], scale=0.8)],
+        padding=[12, 16], layout=row_layout(8, align="center"))
 
 
-def toggle(text, on, h=100):
-    return {"type": "panel", "name": "Row", "colour": "panelAlt",
-            "size": [1, 0, 0, h], "padding": 12,
-            "children": [
-                label(text, [0, 420, 1, -20], INK, align="left",
-                      scale=0.52, pos=[0, 8, 0, 10]),
-                button("Switch", "green" if on else "grey", [0, 150, 0, TOUCH_H],
-                       [label("ON" if on else "OFF", [1, 0, 1, 0], scale=0.42)],
-                       pos=[1, -60, 0.5, 0], anchor=[1, 0.5], corner=0.5)]}
+def switch(on, name="Switch", w=96, h=52):
+    """A pill track with a round knob. Visual only: it sits on a row(), which is
+    the touch target."""
+    knob = h - 2 * 6                    # a 6px ring of track round the knob
+    inset = (h - knob) / 2
+    return {"type": "frame", "name": name, "colour": "green" if on else "grey",
+            "size": [0, w, 0, h], "corner": "pill",
+            "children": [{"type": "frame", "name": "Knob", "colour": "cream",
+                          "outline": False, "corner": "pill",
+                          "size": [0, knob, 0, knob],
+                          "pos": [1, -inset, 0.5, 0] if on else [0, inset, 0.5, 0],
+                          "anchor": [1, 0.5] if on else [0, 0.5]}]}
 
 
-def slider(text, value, h=100, w=300):
-    return {"type": "panel", "name": "Row", "colour": "panelAlt",
-            "size": [1, 0, 0, h], "padding": 12,
-            "children": [
-                label(text, [0, 300, 1, -20], INK, align="left",
-                      scale=0.52, pos=[0, 8, 0, 10]),
-                {**bar(value, w, 26, "blue"),
-                 "pos": [1, -8, 0.5, 0], "anchor": [1, 0.5]}]}
+def row(name, caption, control=None, h=ROW_H, button=True, colour="panelAlt", **kw):
+    """One settings/list row: caption left, control right, the row is the button.
+    Grows to fit a touch-height control with a 12px inset."""
+    # The caption takes what the control leaves, minus a gap, so the two can
+    # never overlap however wide the control is.
+    cw = 0
+    if control and control.get("size", [1])[0] == 0:
+        cw = control["size"][1] + SPACE["lg"]
+    # A control of its own touch height (a segmented control, a button) needs
+    # the row's 12px content inset round it: grow the row, never squeeze it.
+    if control and control.get("size", [0, 0, 1])[2] == 0:
+        h = max(h, control["size"][3] + 2 * SPACE["sm"])
+    kids = [text(caption, "body", name="Caption", pos=[0, 0, 0.5, 0], anchor=[0, 0.5],
+                 size=[1, -cw, 0, TYPE["body"][1]] if cw else [0.6, 0, 0, TYPE["body"][1]])]
+    if control:
+        kids.append({**control, "pos": [1, 0, 0.5, 0], "anchor": [1, 0.5]})
+    return {"type": "button" if button else "panel", "name": name, "colour": colour,
+            "size": [1, 0, 0, h], "padding": ROW_PAD, "children": kids, **kw}
+
+
+def toggle(text_, on, h=ROW_H, name=None):
+    """A settings toggle: a row() carrying a switch()."""
+    return row(name or f"{_ident(text_)}Row", text_, switch(on), h=h)
+
+
+def slider(text_, value, h=ROW_H, w=280, name=None, value_text=None):
+    """Caption, track with fill + knob, and the value as text.
+
+    The row is a panel, not a button: dragging is read off the Slider frame
+    (InputBegan/InputChanged on it). The value is printed so the setting is
+    readable without judging a bar length (Apple: never rely on one cue alone).
+    """
+    track_h, knob = 16, 40
+    value_text = value_text if value_text is not None else f"{round(value * 100)}%"
+    value_w = 72
+    track = {"type": "frame", "name": "Track", "colour": "slot", "corner": "pill",
+             "outline": False,
+             "size": [1, -(value_w + SPACE["md"] + knob // 2), 0, track_h],
+             "pos": [0, knob // 2, 0.5, 0], "anchor": [0, 0.5],
+             "children": [
+                 {"type": "frame", "name": "Fill", "colour": "blue", "corner": "pill",
+                  "outline": False, "size": [value, 0, 1, 0]},
+                 {"type": "frame", "name": "Knob", "colour": "cream", "corner": "pill",
+                  "size": [0, knob, 0, knob], "pos": [value, 0, 0.5, 0],
+                  "anchor": [0.5, 0.5], "overhang": True, "z": 2}]}
+    control = {"type": "frame", "name": "Slider", "transparent": True,
+               "size": [0, w + value_w + SPACE["md"], 0, knob],
+               "children": [track,
+                            text(value_text, "label", name="Value", w=value_w, align="right",
+                                 colour=INK_SOFT, pos=[1, 0, 0.5, 0], anchor=[1, 0.5])]}
+    return row(name or f"{_ident(text_)}Row", text_, control, h=h, button=False)
+
+
+def segmented(name, options, selected, dispatcher=None, seg_w=None, accent="green"):
+    """A segmented selector: one track, the options inside it, the chosen one
+    filled (Low | Medium | High).
+
+    Anatomy: a cream track (theme stroke, auto corner) holding one GHOST button per
+    option - transparent, full track height, so every option is a TOUCH_H
+    target - each with a flat accent chip inset by CHIP_INSET (concentric with
+    the track). Text stays INK in both states
+    (dark on the accent chip and on the cream track), so a selection change is
+    ONE prop per option: `<name><Option>Selected` binds the chip's Visible.
+    `dispatcher` wires every option to p.<dispatcher>("<option>").
+    """
+    font = TYPE["label"][0]
+    if seg_w is None:
+        longest = max(len(o) for o in options)
+        seg_w = max(TOUCH_H, -(-int(longest * font * 0.62 + 2 * SPACE["md"]) // 4) * 4)
+    kids = []
+    for i, opt in enumerate(options):
+        oid = _ident(opt)
+        chip = {"type": "frame", "name": "Chip", "colour": accent, "outline": False,
+                "size": [1, 0, 1, 0], "visible": opt == selected,
+                "bind": {"Visible": f"{name}{oid}Selected"}}
+        parts = [chip,
+                 text(opt, "label", name="Option", colour=INK, align="center",
+                      size=[1, 0, 0, TYPE["label"][1]], pos=[0, 0, 0.5, 0],
+                      anchor=[0, 0.5], overhang=True, z=2)]
+        seg = {"type": "button", "ghost": True, "name": f"{name}{oid}",
+               "component": "SegmentOption",
+               "size": [0, seg_w, 0, TOUCH_H], "padding": CHIP_INSET, "children": parts}
+        if dispatcher:
+            seg["on"] = {"Activated": [dispatcher, opt]}
+        kids.append(seg)
+    w = len(options) * seg_w
+    return {"type": "frame", "name": name, "colour": "cream",
+            "inset": CHIP_INSET, "size": [0, w, 0, TOUCH_H],
+            "layout": row_layout(0, "x"), "children": kids}
+
+
+def section(title, name=None, first=False):
+    """A section heading inside a window body. Indented by the row padding so
+    it lines up with the row captions under it; ink, heading size. It carries
+    SPACE["md"] of extra room ABOVE it (none for the first), so a heading sits
+    closer to its own rows than to the group before it (proximity grouping)."""
+    top = 0 if first else SPACE["md"]
+    return {"type": "frame", "name": name or f"{_ident(title)}Heading",
+            "transparent": True, "size": [1, 0, 0, TYPE["heading"][1] + top],
+            "padding": [top, 0, 0, ROW_PAD[1]],
+            "children": [text(title, "heading", name="Heading", colour=INK)]}
+
+
+def scroll_body(children, name="Body", gap=None):
+    """A scrolling window body. Padding clears the 5px stroke and the 7px depth
+    shadow, which a ScrollingFrame would otherwise clip; window() bleeds it into
+    the window's padding so rows still line up with the header edges."""
+    return {"type": "scroll", "name": name, "scrollbar": SCROLLBAR,
+            "barColour": "inkSoft",
+            "padding": [SPACE["xs"], SPACE["sm"], SPACE["md"], SPACE["sm"]],
+            "layout": row_layout(SPACE["md"] if gap is None else gap, "y"),
+            "children": children}
+
+
+def _ident(t):
+    return "".join(ch for ch in t.title() if ch.isalnum()) or "Row"
 
 
 # --------------------------------------------------------------------- collections
@@ -188,10 +335,10 @@ def slider(text, value, h=100, w=300):
 def price_tag(text, w, h=46, currency="coin"):
     """A price READOUT. Same look as price_button, no interaction."""
     return {"type": "panel", "name": "Price", "colour": "green",
-            "size": [0, w, 0, h], "padding": 7,
+            "size": [0, w, 0, h], "padding": [6, 12],
             "layout": row_layout(6, align="center"),
-            "children": [icon(currency, [0, h - 20, 0, h - 20]),
-                         label(text, [0, w - h - 24, 0, h - 18], scale=0.9)]}
+            "children": [icon(currency, [0, h - 16, 0, h - 16]),
+                         label(text, [0, w - h - 20, 0, h - 16], scale=0.8)]}
 
 
 def shop_tile(icon_name, name, price, w=210, h=250, currency="coin"):
@@ -207,8 +354,8 @@ def shop_tile(icon_name, name, price, w=210, h=250, currency="coin"):
 
 def slot(icon_name, count, side=104):
     return {"type": "panel", "name": f"Slot{icon_name}", "colour": "slot",
-            "size": [0, side, 0, side], "aspect": 1.0, "padding": 8,
-            "children": [icon(icon_name, [1, -16, 1, -16]),
+            "size": [0, side, 0, side], "aspect": 1.0, "padding": 12,
+            "children": [icon(icon_name, [1, 0, 1, 0]),
                          label(count, [0, 56, 0, 34], ON_DARK, scale=0.92,
                                pos=[1, -4, 1, -4], anchor=[1, 1], textStroke=3)]}
 
@@ -237,34 +384,114 @@ def list_row(icon_name, text, progress=None, reward=None, h=92, text_w=380):
 
 # --------------------------------------------------------------------- containers
 
-def window(title, w, h, accent, body, close=True, corner=0.06):
+def window(title, w, h, accent, body, close=True, corner="lg", header="flush",
+           pad=WINDOW_PAD, footer=None):
     """A modal page. ONE frame, so a scripter toggles one .Visible.
 
-    Both guides make this point from opposite directions, and one of them
-    admits that they should have made the frame at the start instead of
-    wrapping everything at the end.
+    header="flush" (default): a title bar that is the top of the window, sharing
+        its top corners, inset one stroke so the window outline shows. Its
+        bottom corners are squared by a filler continuing its gradient (UICorner
+        rounds all four), and a stroke-thick rule separates it from the body.
+    header="bar"   an accent panel inset inside the window padding
+    header="plain" title text straight on the window (M3 dialog style)
+
+    The close button lives IN the header row in every style; nothing overhangs.
+    `body` is placed under the header and sized to fill the rest; any size/pos
+    it carries is replaced, so window_body()/scroll_body() output works unchanged.
+    `footer` is a list of buttons pinned under the body (outside any scroll),
+    right-aligned; one button with w=None spans the width (e.g. "Reset").
     """
-    kids = [
-        {"type": "panel", "name": "Header", "colour": accent,
-         "size": [1, -24, 0, 78], "pos": [0.5, 0, 0, 14], "anchor": [0.5, 0],
-         "children": [label(title, [1, 0, 1, 0], scale=0.58)]},
-        body,
-    ]
+    from ui_build import pad4, RADIUS_DEFAULT
+    on_bar = header in ("bar", "flush")
+    head_h = TOUCH_H + 2 * SPACE["sm"] if on_bar else TOUCH_H
+    head_kids = [text(title, "title", name="Title", colour=ON_DARK if on_bar else INK,
+                      textStroke=4 if on_bar else 0, pos=[0, 0, 0.5, 0], anchor=[0, 0.5],
+                      size=[1, -(TOUCH_H + SPACE["md"]) if close else 0, 0, TYPE["title"][1]])]
     if close:
-        # Sits PROUD of the corner on purpose. "overhang" declares that to
-        # verify_ui so the overflow check stays worth reading.
-        kids.append(button("Close", "red", [0, TOUCH_H, 0, TOUCH_H],
-                           [icon("close", [1, 0, 1, 0])],
-                           pos=[1, 2, 0, -10], anchor=[1, 0], padding=16, z=3,
-                           overhang=True, closes=True))
-    return {"type": "panel", "name": "Window", "colour": "panel", "modal": True,
-            "size": [0, w, 0, h], "pos": [0.5, 0, 0.5, 0], "anchor": [0.5, 0.5],
-            "corner": corner, "children": kids}
+        head_kids.append({**icon_button("Close", "close", "red", pad=SPACE["sm"]),
+                          "pos": [1, 0, 0.5, 0], "anchor": [1, 0.5], "closes": True})
+
+    foot_h = TOUCH_H + SPACE["md"] if footer else 0
+
+    def place(b, top):
+        b = {**b, "size": [1, 0, 1, -top - foot_h], "pos": [0, 0, 0, top], "anchor": [0, 0]}
+        if b.get("type") == "scroll":
+            # Bleed the scroll sideways into the padding by its own padding
+            # (and the bar on the right) so its rows keep the content edges.
+            _, pr_, _, pl = pad4(b.get("padding"))
+            bar = b.get("scrollbar", SCROLLBAR)
+            b["size"] = [1, pl + pr_ + bar, 1, -top - foot_h]
+            b["pos"] = [0, -pl, 0, top]
+        return b
+
+    def with_footer(kids):
+        if not footer:
+            return kids
+        return kids + [{"type": "frame", "name": "Footer", "transparent": True,
+                        "size": [1, 0, 0, TOUCH_H], "pos": [0, 0, 1, 0], "anchor": [0, 1],
+                        "layout": row_layout(SPACE["sm"], "x", "end"), "children": footer}]
+
+    win = {"type": "panel", "name": "Window", "colour": "panel", "modal": True,
+           "size": [0, w, 0, h], "pos": [0.5, 0, 0.5, 0], "anchor": [0.5, 0.5],
+           "corner": corner}
+
+    if header == "flush":
+        # Strokes draw INSIDE (ui_build._stroke), so the bar is inset by one
+        # stroke on top and sides, or it would paint over the window's outline.
+        st = load_theme().get("stroke", 5)
+        head_h += st                           # the bar keeps its full height below the stroke
+        r = corner if isinstance(corner, (int, float)) else RADIUS_DEFAULT.get(corner, 24)
+        r = max(0, r - st)                     # concentric with the window's curve
+        bh = head_h - st                       # the bar's own height under the stroke
+        bar_kw = {"colour": accent, "outline": False, "flush": True}
+        filler = {"type": "frame", "name": "HeaderBase", **bar_kw, "corner": "none",
+                  "overhang": True, "size": [1, -2 * st, 0, r],
+                  "pos": [0, st, 0, head_h - r],
+                  "gradientSlice": [round((bh - r) / bh, 4), 1]}
+        bar = {"type": "frame", "name": "Header", **bar_kw, "corner": r,
+               "pos": [0, st, 0, st], "size": [1, -2 * st, 0, bh],
+               "padding": [SPACE["sm"], SPACE["sm"], SPACE["sm"], pad],
+               "children": head_kids}
+        rule = {"type": "frame", "name": "HeaderRule", "colour": "outline", "rule": True,
+                "outline": False, "corner": "none", "flush": True, "overhang": True,
+                "pos": [0, 0, 0, head_h]}
+        content = {"type": "frame", "name": "Content", "transparent": True,
+                   "size": [1, 0, 1, -head_h], "pos": [0, 0, 0, head_h],
+                   "padding": [SPACE["lg"], pad, pad, pad],
+                   "children": with_footer([place(body, 0)])}
+        return {**win,
+                "children": [filler, bar, rule, content]}
+
+    if on_bar:
+        head = {"type": "panel", "name": "Header", "colour": accent,
+                "size": [1, 0, 0, head_h], "padding": [SPACE["sm"], SPACE["sm"], SPACE["sm"], SPACE["lg"]],
+                "children": head_kids}
+    else:
+        head = {"type": "frame", "name": "Header", "transparent": True,
+                "size": [1, 0, 0, head_h], "children": head_kids}
+    return {**win, "padding": pad,
+            "children": with_footer([head, place(body, head_h + SPACE["md"])])}
+
+
+def window_height(body_h, header="flush", pad=WINDOW_PAD, footer=False):
+    """The window height that fits a body of body_h (capped by you at MODAL_MAX_H;
+    a scroll body uses MODAL_MAX_H directly). Compute it; do not guess."""
+    body_h += TOUCH_H + SPACE["md"] if footer else 0
+    head_h = TOUCH_H + 2 * SPACE["sm"] if header in ("bar", "flush") else TOUCH_H
+    if header == "flush":
+        head_h += load_theme().get("stroke", 5)
+        return head_h + SPACE["lg"] + body_h + pad
+    return 2 * pad + head_h + SPACE["md"] + body_h
+
+
+def stack_height(heights, gap=SPACE["md"]):
+    return sum(heights) + gap * max(0, len(heights) - 1)
 
 
 def window_body(children, layout=None, top=118, side=52, bottom=134):
-    """The area under a window header. Kept as a function so every page indents
-    its content by the same amount."""
+    """The area under a window header (a column, md gap). window() places it;
+    top/side/bottom only matter when placing a body yourself."""
+    layout = layout or row_layout(SPACE["md"], "y")
     node = {"type": "frame", "name": "Body", "transparent": True,
             "size": [1, -side, 1, -bottom], "pos": [0.5, 0, 0, top],
             "anchor": [0.5, 0], "children": children}
@@ -273,9 +500,40 @@ def window_body(children, layout=None, top=118, side=52, bottom=134):
     return node
 
 
-def page(name, children=None, theme="theme.json", resolution=(1280, 720),
+def page(name, children=None, theme="default", resolution=(1280, 720),
          kind="page"):
     """kind="hud" is the always-visible overlay; kind="page" starts hidden and is
     opened by a HUD button."""
     return {"name": name, "theme": theme, "resolution": list(resolution),
             "kind": kind, "children": children}
+
+
+# --------------------------------------------------------------------- components
+# Each repeated piece is ONE Fusion component (ui_build --target fusion): every
+# instance of a name shares a template, and what differs between instances
+# (caption, value, bindings, layout) becomes that component's props.
+
+def _component(name):
+    def deco(fn):
+        def wrapped(*a, **k):
+            node = fn(*a, **k)
+            node.setdefault("component", name(*a, **k) if callable(name) else name)
+            return node
+        wrapped.__name__, wrapped.__doc__ = fn.__name__, fn.__doc__
+        return wrapped
+    return deco
+
+
+toggle = _component("ToggleRow")(toggle)
+slider = _component("SliderRow")(slider)
+section = _component("SectionHeading")(section)
+text_button = _component("ActionButton")(text_button)
+icon_button = _component("IconButton")(icon_button)
+pill = _component("StatPill")(pill)
+slot = _component("InventorySlot")(slot)
+shop_tile = _component("ShopTile")(shop_tile)
+price_button = _component("PriceButton")(price_button)
+price_tag = _component("PriceTag")(price_tag)
+list_row = _component(lambda icon_name, text, progress=None, reward=None, **k:
+                      "QuestRow" + ("Progress" if progress is not None else "")
+                      + ("Reward" if reward else ""))(list_row)

@@ -68,6 +68,9 @@ def main() -> int:
     ap.add_argument("--game", required=True)
     ap.add_argument("--project", default="default.project.json")
     ap.add_argument("--studio", help="Studio instance id for studio_mcp.py")
+    ap.add_argument("--emit-probe", help="write the Luau probe to this file and exit (for running it "
+                    "through the built-in MCP execute_luau when studio_mcp.py cannot reach Studio)")
+    ap.add_argument("--got", help="compare against this JSON (the probe's return value) instead of calling Studio")
     ap.add_argument("--skip", action="append", default=["ReplicatedStorage.Packages"],
                     help="instance-path prefixes to skip (vendored Wally packages by default: "
                          "their instance names contain dots, and they never change mid-build)")
@@ -78,7 +81,10 @@ def main() -> int:
     walk_tree(proj["tree"], [], root, files)
     files = {k: v for k, v in files.items() if not any(k == sk or k.startswith(sk + ".") for sk in a.skip)}
     # trailing whitespace is trimmed on BOTH sides: Studio drops the final newline
-    want = {k: len(v.read_text(encoding="utf-8").replace("\r\n", "\n").rstrip()) for k, v in files.items()}
+    # BYTES, not characters: Luau's # counts bytes. Measured 2026-11-08: counting characters
+    # here made every script containing an em dash or arrow read STALE when it was in sync.
+    want = {k: len(v.read_text(encoding="utf-8").replace("\r\n", "\n").rstrip().encode("utf-8"))
+            for k, v in files.items()}
 
     lua = """
 local HttpService = game:GetService("HttpService")
@@ -97,6 +103,13 @@ for _, p in paths do
 end
 return HttpService:JSONEncode(out)
 """ % json.dumps(sorted(want))
+    if a.emit_probe:
+        Path(a.emit_probe).write_text(lua, encoding="utf-8")
+        print(f"probe written: {a.emit_probe} ({len(want)} scripts)")
+        return 0
+    if a.got:
+        got = json.loads(Path(a.got).read_text(encoding="utf-8"))
+        return compare(want, got)
     tmp = HERE / "_verify_sync_probe.lua"
     tmp.write_text(lua, encoding="utf-8")
     cmd = [sys.executable, str(HERE / "studio_mcp.py"), "luau", "--file", str(tmp)]
@@ -108,8 +121,13 @@ return HttpService:JSONEncode(out)
     try:
         got = json.loads(line)
     except json.JSONDecodeError:
-        print(f"FAIL: could not read Studio ({line[:200]})")
+        print(f"FAIL: could not read Studio ({line[:200]}). Use --emit-probe, run it with the "
+              "built-in MCP execute_luau, save the returned JSON and pass it as --got.")
         return 2
+    return compare(want, got)
+
+
+def compare(want: dict, got: dict) -> int:
     bad = []
     for k in sorted(want):
         g = got.get(k, -1)

@@ -207,10 +207,30 @@ if PROPS:
     if prop_bone is None:
         die(f"no pose bone carries all of {list(PROPS)} - check names with calibrate_rig.py")
 
+def fcurve_count(action):
+    """Number of F-curves in `action`, legacy or layered.
+
+    DEFECT (2026-11-08, Blender 5.x): Blender 4.4+ actions are LAYERED and
+    `Action.fcurves` is gone in 5.x, so the two progress prints below raised
+    AttributeError and the whole render died before a frame was drawn. The
+    curves now live in layers -> strips -> channelbags."""
+    if hasattr(action, "fcurves"):
+        try:
+            return len(action.fcurves)
+        except Exception:
+            pass
+    n = 0
+    for layer in getattr(action, "layers", []):
+        for strip in layer.strips:
+            for bag in getattr(strip, "channelbags", []):
+                n += len(bag.fcurves)
+    return n
+
+
 if not (arm.animation_data and arm.animation_data.action):
     die("rig has no action to key into")
 act = arm.animation_data.action
-print(f"=== keying into existing action {act.name!r} ({len(act.fcurves)} fcurves) from frame {START}")
+print(f"=== keying into existing action {act.name!r} ({fcurve_count(act)} fcurves) from frame {START}")
 
 
 def head(b):
@@ -466,7 +486,7 @@ for i in range(n):
         if any(sample(bone, k, t) is not None for k in ("loc", "target", "aim")):
             pb.keyframe_insert("location", frame=f)
 
-print(f"=== baked {n} frames of keys; action now has {len(act.fcurves)} fcurves")
+print(f"=== baked {n} frames of keys; action now has {fcurve_count(act)} fcurves")
 
 # ---- 1a. THE PROP: render the weapon the game will actually put in the hand ----
 #
@@ -922,7 +942,10 @@ if spec.get("dry"):
     os._exit(0)
 
 # ---- 2. render setup ----
-sc.render.engine = "BLENDER_EEVEE_NEXT"
+try:
+    sc.render.engine = "BLENDER_EEVEE_NEXT"
+except TypeError:  # Blender < 4.2 has no EEVEE_NEXT (2026-11-07, Balloon Wars: every render failed on 4.1)
+    sc.render.engine = "BLENDER_EEVEE"
 sc.view_settings.view_transform = "Standard"
 
 # PREVIEW: one view, quarter resolution, minimum samples. The authoring loop is

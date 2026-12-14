@@ -423,14 +423,36 @@ def analyse(rmap, res=4.0):
     comps = live
 
     # Spawn components: the component holding the node nearest each spawn.
+    #
+    # A SPAWN STANDS ON A SURFACE, NEVER UNDER ONE. This used to be the nearest
+    # node in XZ only, ignoring height. On Balloon Wars' Sky Harbor a spawn at
+    # (-210, 48, -8) tied at XZ distance 0 between its own pad (y 45) and the
+    # ceiling lid (y 222, a full-arena barrier with standable nodes on its top);
+    # the lid was component 0, won the tie, and became a spawn component. Every
+    # downward arc from y 222 then "reached" the whole map: P3 called the lid
+    # reachable, and every other reachability verdict on the map was meaningless
+    # while the run exited cleanly. So only nodes at or below the spawn (plus a
+    # stud of slack) are candidates, ranked by XZ distance and then by how far
+    # below the spawn they are; the old XZ-only pick is the fallback, with a note.
     spawn_ids = set()
     for s in rmap.spawns:
-        best, bestd = None, 1e18
+        best, bestd = None, (1e18, 1e18)
         for c in comps:
             for n in c.nodes:
-                d = vdist((s[0], n.y, s[2]), (n.x, n.y, n.z))
+                if n.y > s[1] + 1.0:
+                    continue
+                d = (vdist((s[0], n.y, s[2]), (n.x, n.y, n.z)), s[1] - n.y)
                 if d < bestd:
                     best, bestd = c.id, d
+        if best is None:
+            notes.append(f"spawn {s} has no standable surface at or below it; "
+                         f"falling back to the nearest node in plan")
+            for c in comps:
+                for n in c.nodes:
+                    d = (vdist((s[0], n.y, s[2]), (n.x, n.y, n.z)), abs(s[1] - n.y))
+                    if d < bestd:
+                        best, bestd = c.id, d
+        bestd = bestd[0]
         if best is None or bestd > res * 2.0:
             notes.append(f"spawn {s} has no standable surface within {res * 2:.0f} studs")
         if best is not None:

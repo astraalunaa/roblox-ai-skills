@@ -1,6 +1,11 @@
-"""One UI spec -> a PNG mockup, a Rojo .model.json, and a Luau builder.
+"""One UI spec -> a PNG mockup and a Luau builder (plus an optional Rojo .model.json).
 
-    python ui_build.py spec.json --out build/ --icons icons/ --png --model --luau
+    python ui_build.py spec.json --out build/ --icons icons/            # PNG + Luau
+    python ui_build.py spec.json --out build/ --model                   # add .model.json
+
+The Luau builder is the Studio transport: send its text to the Roblox Studio
+MCP's `execute_luau` (datamodel_type "Edit") and the page is built in place
+under StarterGui. The .model.json is only for projects that sync with Rojo.
 
 THE POINT OF THIS FILE. A mockup drawn in a design tool is a PICTURE of a UI, and
 it drifts from the thing that ships. Here the mockup and the instance tree are
@@ -83,6 +88,7 @@ def set_style(theme: dict) -> None:
     STYLE["font"] = theme.get("font", "FredokaOne") if theme.get("font") in FONTS else "FredokaOne"
     STYLE["fontStyle"] = theme.get("fontStyle", "Normal")
     STYLE["flat"] = bool(theme.get("flat", False))
+    STYLE["outline"] = theme.get("outline", "#231F3C")
     STYLE["motion"] = dict(theme.get("motion") or {})
 
 
@@ -121,6 +127,7 @@ def measure_heights(root_spec, theme, size):
     node = resolve(root_spec, (0, 0, size[0], size[1]), theme)
     for n in walk(node):
         RESOLVED_H[id(n.spec)] = n.rect[3]
+        RESOLVED_H[id(n.src)] = n.rect[3]
 SS = 2  # supersample factor: PIL's rounded_rectangle is aliased, so draw big
 
 
@@ -159,6 +166,8 @@ def resolve_colour(value, palette):
     if value is None:
         return None
     if isinstance(value, str):
+        if value == "outline" and "outline" not in palette:
+            value = STYLE.get("outline", "#231F3C")   # the theme's stroke colour
         value = palette.get(value, value)
     if isinstance(value, str):
         base = hex_rgb(value)
@@ -166,6 +175,21 @@ def resolve_colour(value, palette):
         # is emitted with two equal stops, so Studio and the PNG both draw solid
         return (base, base) if STYLE["flat"] else (lighten(base, 0.14), base)
     return hex_rgb(value[0]), hex_rgb(value[1])
+
+
+def gradient_slice(col, spec):
+    """"gradientSlice": [a, b] -> the part of a top-lit gradient from fraction a
+    to b of its height. Lets a filler frame continue another element's gradient
+    seamlessly (the flush window header squares off its bottom corners this way,
+    because UICorner cannot round only the top two)."""
+    sl = spec.get("gradientSlice")
+    if not col or not sl:
+        return col
+    top, bot = col
+
+    def at(t):
+        return tuple(int(round(a + (b - a) * t)) for a, b in zip(top, bot))
+    return at(sl[0]), at(sl[1])
 
 
 # A PAINTABLE face is one a controller recolours at runtime by writing
@@ -189,9 +213,11 @@ def face_colours(spec, palette):
 # --------------------------------------------------------------------------- layout
 
 class Node:
-    __slots__ = ("spec", "rect", "children", "depth_px")
+    __slots__ = ("spec", "rect", "children", "depth_px", "src", "r")
 
     def __init__(self, spec, rect):
+        self.src = spec           # the ORIGINAL spec dict (list layouts resolve a copy)
+        self.r = 0.0              # resolved corner radius, design px
         self.spec = spec
         self.rect = rect          # (x, y, w, h) floats, screen pixels
         self.children: list[Node] = []
@@ -202,8 +228,98 @@ def udim2(v, parent_w, parent_h):
     return sx * parent_w + ox, sy * parent_h + oy
 
 
-def resolve(spec, parent_rect, theme) -> Node:
+# --------------------------------------------------------------- corner radius
+#
+# CORNERS ARE A SIZE SCALE IN PIXELS, NOT A FRACTION OF THE ELEMENT (2026-11-26).
+# The old default was UICorner Scale 0.2 on everything. Scale is a fraction of the
+# element's SHORTER side, so radius grew with size: a 600px window got 120px
+# corners and read as a pill, and no two nested surfaces shared a curve. Every
+# mature design system does the opposite. Material 3 has a fixed corner scale
+# (4/8/12/16/28dp, plus full) and Apple's HIG has concentric corners, where an
+# inner radius is the outer radius minus the gap between them. Values here are
+# design px at the 1280x720 reference, about 2x a dp on the smallest phone.
+#
+#   "corner": "auto"        default: size-based token, never rounder than the
+#                           surface it sits in, concentric when it hugs that edge
+#   "corner": "xs".."xl"    a token from theme["radius"]
+#   "corner": "pill"        fully round ends (switch tracks, chips, badges)
+#   "corner": 12            explicit design px
+#   "corner": 0.2           LEGACY Scale, kept so old themes still build;
+#                           verify_ui warns when it makes a large surface balloon
+RADIUS_DEFAULT = {"none": 0, "xs": 6, "sm": 10, "md": 16, "lg": 24, "xl": 32}
+AUTO_RATIO = 0.18      # auto radius = this x the shorter side, snapped DOWN to a token
+AUTO_CAP = "lg"        # auto never exceeds this token; larger is a deliberate choice
+RESOLVED_R: dict[int, tuple[float, str]] = {}   # id(original spec) -> (radius px, mode)
+
+
+def radius_tokens(theme) -> dict:
+    return {**RADIUS_DEFAULT, **(theme.get("radius") or {})}
+
+
+def pad4(p):
+    """padding: n | [vertical, horizontal] | [top, right, bottom, left]."""
+    if not p:
+        return (0, 0, 0, 0)
+    if isinstance(p, (int, float)):
+        return (p, p, p, p)
+    if len(p) == 2:
+        return (p[0], p[1], p[0], p[1])
+    return tuple(p)
+
+
+def is_surface(spec) -> bool:
+    """Does this node paint a visible rounded shape?"""
+    kind = spec.get("type", "frame")
+    if kind == "button" and spec.get("ghost"):
+        return False          # a hit area with no surface of its own
+    if kind in ("panel", "button", "textbox"):
+        return True
+    return kind == "frame" and bool(spec.get("colour")) and not spec.get("transparent")
+
+
+def corner_radius(spec, w, h, theme, ctx):
+    """-> (radius_px, mode). mode is "px", "pill" or "scale" (legacy)."""
+    tokens = radius_tokens(theme)
+    m = max(0.0, min(w, h))
+    c = spec.get("corner", theme.get("corner", "auto"))
+    if c == "pill":
+        return m / 2, "pill"
+    if isinstance(c, str) and c in tokens:
+        return min(float(tokens[c]), m / 2), "px"
+    if isinstance(c, (int, float)) and not isinstance(c, bool):
+        if c <= 1:
+            return (m / 2, "pill") if c >= 0.5 else (c * m, "scale")
+        return min(float(c), m / 2), "px"
+    # auto
+    want = AUTO_RATIO * m
+    steps = sorted(v for k, v in tokens.items() if k != "none" and v <= tokens[AUTO_CAP])
+    r = max([v for v in steps if v <= want] or [round(want)])
+    if ctx is not None:
+        (ox, oy, ow, oh), pr = ctx
+        x, y = spec.get("_rx", 0), spec.get("_ry", 0)
+        inset = min(x - ox, y - oy, (ox + ow) - (x + w), (oy + oh) - (y + h))
+        if inset >= 0:
+            if inset < pr:   # hugging the parent's curve: be concentric with it
+                # floor: xs, or sm once the element is button-sized - a 4px
+                # corner on a 76px button reads as square next to its parent
+                floor = tokens["sm"] if m >= 64 else (steps[0] if steps else 0)
+                r = min(r, max(pr - inset, floor))
+            r = min(r, pr)   # never rounder than what you sit in
+    return min(float(r), m / 2), "px"
+
+
+def resolve(spec, parent_rect, theme, ctx=None, src=None) -> Node:
+    node = _resolve(spec, parent_rect, theme, ctx)
+    node.src = src if src is not None else spec
+    if id(node.spec) in RESOLVED_R:
+        RESOLVED_R[id(node.src)] = RESOLVED_R[id(node.spec)]
+    return node
+
+
+def _resolve(spec, parent_rect, theme, ctx) -> Node:
     px, py, pw, ph = parent_rect
+    if spec.get("rule"):  # a divider line: exactly one stroke thick
+        spec["size"] = [1, 0, 0, theme["stroke"]]
     w, h = udim2(spec.get("size", [1, 0, 1, 0]), pw, ph)
 
     ar = spec.get("aspect")           # UIAspectRatioConstraint, dominant axis = height
@@ -214,18 +330,30 @@ def resolve(spec, parent_rect, theme) -> Node:
     ax, ay = spec.get("anchor", [0, 0])
     node = Node(spec, (px + ox_ - ax * w, py + oy_ - ay * h, w, h))
 
+    if is_surface(spec):
+        probe = {**spec, "_rx": node.rect[0], "_ry": node.rect[1]}
+        r, mode = corner_radius(probe, w, h, theme, ctx)
+        node.r = r
+        RESOLVED_R[id(spec)] = (r, mode)
+        kid_ctx = (node.rect, r)
+    else:
+        kid_ctx = ctx
+
     kids = spec.get("children") or []
     if not kids:
         return node
 
-    pad = spec.get("padding", 0)
-    inner = (node.rect[0] + pad, node.rect[1] + pad,
-             node.rect[2] - 2 * pad, node.rect[3] - 2 * pad)
+    pt, pr_, pb, pl = pad4(spec.get("padding", 0))
+    if spec.get("type") == "scroll":
+        # VerticalScrollBarInset = ScrollBar: the canvas loses the bar's width
+        pr_ += spec.get("scrollbar", 10)
+    inner = (node.rect[0] + pl, node.rect[1] + pt,
+             node.rect[2] - pl - pr_, node.rect[3] - pt - pb)
 
     lay = spec.get("layout")
     if not lay:
         for k in kids:
-            node.children.append(resolve(k, inner, theme))
+            node.children.append(resolve(k, inner, theme, kid_ctx))
         return node
 
     gap = lay.get("gap", 8)
@@ -235,7 +363,7 @@ def resolve(spec, parent_rect, theme) -> Node:
         for i, k in enumerate(kids):
             cx = inner[0] + (i % cols) * (cw + gap)
             cy = inner[1] + (i // cols) * (ch + gap)
-            node.children.append(resolve(k, (cx, cy, cw, ch), theme))
+            node.children.append(resolve(k, (cx, cy, cw, ch), theme, kid_ctx))
         return node
 
     # list
@@ -265,7 +393,7 @@ def resolve(spec, parent_rect, theme) -> Node:
         child["pos"] = [0, 0, 0, 0]
         child["anchor"] = [0, 0]
         child["size"] = [0, kw, 0, kh]
-        node.children.append(resolve(child, cell, theme))
+        node.children.append(resolve(child, cell, theme, kid_ctx, src=k))
         run += (kw if horiz else kh) + gap
     return node
 
@@ -410,8 +538,7 @@ def draw_node(img, draw, node, theme, palette, icons):
         return
 
     stroke = theme["stroke"] * SS
-    corner = s.get("corner", theme["corner"])
-    r = corner * min(w, h) if corner <= 1 else corner * SS
+    r = node.r * SS
     dark = hex_rgb(theme["outline"])
 
     if kind == "label":
@@ -420,8 +547,25 @@ def draw_node(img, draw, node, theme, palette, icons):
     if kind == "icon":
         _icon(img, s, (x, y, w, h), icons)
         return
+    if kind == "textbox":
+        # TEXTBOX (added 2026-11-14, Balloon Wars U5.8 redeem-code box): a flat
+        # rounded field with an outline, showing its PLACEHOLDER in the soft text
+        # colour - which is what a player sees before typing.
+        col = resolve_colour(s.get("colour", "well"), palette)
+        rounded(draw, (x, y, w, h), r, fill=col[1], outline=dark, width=stroke)
+        _, pr_, _, pl = (v * SS for v in pad4(s.get("padding", 0)))
+        _text(img, draw, {**s, "text": s.get("placeholder", ""),
+                          "textColour": s.get("placeholderColour", "softText")},
+              (x + pl, y, w - pl - pr_, h), theme, palette)
+        return
     if kind == "frame":
-        col = resolve_colour(s.get("colour"), palette)
+        col = gradient_slice(resolve_colour(s.get("colour"), palette), s)
+        if s.get("stroke") and (s.get("transparent") or not s.get("colour")):
+            st = s["stroke"]
+            rounded(draw, (x, y, w, h), r,
+                    outline=resolve_colour(st.get("colour", "outline"), palette)[1],
+                    width=float(st.get("thickness", theme["stroke"])) * SS)
+            return
         if col and not s.get("transparent"):
             face = v_gradient((w, h), *col)
             mask = Image.new("L", (int(w), int(h)), 0)
@@ -439,6 +583,8 @@ def draw_node(img, draw, node, theme, palette, icons):
                 rounded(draw, (x, y, w, h), r, outline=dark, width=stroke)
         return
 
+    if kind == "button" and s.get("ghost"):
+        return  # GHOST: a transparent hit area; its children draw themselves
     # panel / button / pill: the depth stack
     col = face_colours(s, palette)
     off = s.get("depth", theme["shadowOffset"]) * SS
@@ -547,6 +693,9 @@ def _text(img, draw, s, box, theme, palette):
               fill=colour, stroke_width=sw, stroke_fill=hex_rgb(theme["outline"]))
 
 
+RENDER_PHONE = [False]
+
+
 def render(root: Node, theme, palette, icons, size) -> Image.Image:
     w, h = int(size[0] * SS), int(size[1] * SS)
     bd = theme.get("backdrop", "#7FB2E5")
@@ -555,6 +704,8 @@ def render(root: Node, theme, palette, icons, size) -> Image.Image:
         # judged over the scene it has to sit on. Never emitted - a ScreenGui has
         # no backdrop; the 3D world is behind it.
         img = Image.open(theme["backdropImage"]).convert("RGBA").resize((w, h), Image.LANCZOS)
+    elif bd == "transparent":
+        img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     elif isinstance(bd, list):
         img = v_gradient((w, h), hex_rgb(bd[0]), hex_rgb(bd[1])).convert("RGBA")
     else:
@@ -579,6 +730,29 @@ def render(root: Node, theme, palette, icons, size) -> Image.Image:
     # layer is rotated about the node's centre. PIL rotates counter-clockwise and
     # Roblox's Rotation is clockwise, hence the negation.
     def paint(n, target, tdraw):
+        if n.spec.get("type") == "scroll":
+            # what a player sees before scrolling: children clipped to the frame
+            layer = Image.new("RGBA", target.size, (0, 0, 0, 0))
+            ldraw = ImageDraw.Draw(layer)
+            for c in n.children:
+                paint(c, layer, ldraw)
+            x, y, w, h = (v * SS for v in n.rect)
+            mask = Image.new("L", target.size, 0)
+            ImageDraw.Draw(mask).rectangle((x, y, x + w, y + h), fill=255)
+            clipped = Image.new("RGBA", target.size, (0, 0, 0, 0))
+            clipped.paste(layer, (0, 0), mask)
+            target.alpha_composite(clipped)
+            return
+        # STATE-DRIVEN visibility is honoured: an element that ships hidden AND
+        # has its Visible bound to a prop is one of several states (a selector
+        # chip), and drawing every state at once is not a preview. A plain
+        # `visible: false` is still drawn, as before, so it can be judged.
+        if n.spec.get("visible") is False and "Visible" in (n.spec.get("bind") or {}):
+            return
+        # The 1280x720 reference is not a phone: a phone-only holder is not in
+        # it. (render_devices sets RENDER_PHONE while drawing a phone.)
+        if n.spec.get("showOn") == ("notPhone" if RENDER_PHONE[0] else "phone"):
+            return
         if n.spec.get("type") != "root":
             draw_node(target, tdraw, n, theme, palette, icons)
         for c in sorted(n.children, key=lambda k: k.spec.get("z", 0)):
@@ -622,6 +796,35 @@ def instance(name, cls, props=None, children=None, attributes=None):
 
 
 def to_instances(spec, theme, palette, counter=None):
+    """Spec node -> instance nodes, carrying `"component"` through to the
+    resolved tree so framework_emit can cut a Fusion component there."""
+    nodes = _to_instances(spec, theme, palette, counter)
+    if spec.get("component") and nodes:
+        nodes[0]["component"] = spec["component"]
+    # Property and event props (framework_emit._props_lines): on the NAMED node.
+    if nodes and spec.get("bind"):
+        nodes[0]["_bindProps"] = dict(spec["bind"])
+    if nodes and spec.get("animate"):
+        nodes[0]["_animate"] = dict(spec["animate"])
+    if nodes and spec.get("on"):
+        nodes[0]["_on"] = dict(spec["on"])
+    # "animScale": "Prop" (added 2026-11-27, Last One Standing): a UIScale named
+    # AnimScale under the element, its Scale bound to the prop, so a controller
+    # can pop / shrink the element from its AnchorPoint without touching Size.
+    # ScaleLayout multiplies only "DeviceScale", never this one.
+    if nodes and spec.get("animScale"):
+        nodes[0].setdefault("children", []).append(
+            {"className": "UIScale", "name": "AnimScale", "properties": {"Scale": 1},
+             "_bindProps": {"Scale": spec["animScale"]}})
+    # "fullscreen": true on a TOP-LEVEL element: it is parented to the ScreenGui,
+    # outside the CanvasFrame, so the 2:1 aspect clamp never applies (a dim
+    # backdrop that must reach a wide phone's edges). It must be all scale.
+    if nodes and spec.get("fullscreen"):
+        nodes[0]["_fullscreen"] = True
+    return nodes
+
+
+def _to_instances(spec, theme, palette, counter=None):
     """Spec node -> a list of Rojo .model.json nodes.
 
     One spec element can become several instances: the depth stack is a Shadow
@@ -629,6 +832,8 @@ def to_instances(spec, theme, palette, counter=None):
     builds by hand in the guides.
     """
     counter = counter if counter is not None else [0]
+    if spec.get("rule"):
+        spec["size"] = [1, 0, 0, theme["stroke"]]
     kind = spec.get("type", "frame")
     counter[0] += 1
     name = spec.get("name") or f"{kind.capitalize()}{counter[0]}"
@@ -672,9 +877,10 @@ def to_instances(spec, theme, palette, counter=None):
     if spec.get("layout"):
         kids.insert(0, _layout_instance(spec["layout"]))
     if spec.get("padding"):
-        p = {"UDim": [0, int(spec["padding"])]}
+        pt, pr_, pb, pl = pad4(spec["padding"])
         kids.insert(0, instance("Padding", "UIPadding", {
-            "PaddingTop": p, "PaddingBottom": p, "PaddingLeft": p, "PaddingRight": p}))
+            "PaddingTop": {"UDim": [0, pt]}, "PaddingBottom": {"UDim": [0, pb]},
+            "PaddingLeft": {"UDim": [0, pl]}, "PaddingRight": {"UDim": [0, pr_]}}))
     depth_stack = kind in ("panel", "button")
     if spec.get("aspect") and not depth_stack:
         kids.insert(0, instance("Aspect", "UIAspectRatioConstraint",
@@ -691,7 +897,7 @@ def to_instances(spec, theme, palette, counter=None):
             "TextXAlignment": {"center": "Center", "left": "Left",
                                "right": "Right"}[spec.get("align", "center")],
             **({"TextWrapped": True} if spec.get("wrap") else {}),
-        }, ([_stroke(tstroke, theme["outline"], "Bevel")] if tstroke else [])
+        }, ([_stroke(tstroke, theme["outline"], "Bevel", mode="Contextual")] if tstroke else [])
            + _text_cap(spec) + kids)]
 
     if kind == "icon":
@@ -721,15 +927,71 @@ def to_instances(spec, theme, palette, counter=None):
                  "IconName": spec["icon"]}
         return [instance(name, "ImageLabel", props, kids, attributes=attrs)]
 
+    # SCROLL (added 2026-11-13, Balloon Wars U4 shop): a vertical ScrollingFrame
+    # whose content grows with what is in it (AutomaticCanvasSize Y). Inside a
+    # ScrollingFrame a SCALE size is measured against the CANVAS, which itself
+    # grows with the content - a loop - so scale_layout keeps the layout's
+    # cell size, gaps and padding in DESIGN PIXELS (Base* attributes) and the
+    # runtime ScaleLayout multiplies them by k. The bar gets its own inset, so
+    # content never runs under it: size the content to (width - scrollbar).
+    if kind == "scroll":
+        bar = int(spec.get("scrollbar", 10))
+        props = {**base, "BackgroundTransparency": 1, "BorderSizePixel": 0,
+                 "ClipsDescendants": True, "ScrollingDirection": "Y",
+                 "AutomaticCanvasSize": "Y", "CanvasSize": udim2_tag([0, 0, 0, 0]),
+                 "ScrollBarThickness": bar, "VerticalScrollBarInset": "ScrollBar",
+                 "ScrollBarImageColor3": col3(resolve_colour(spec.get("barColour", "inkSoft"), palette)[1])}
+        return [instance(name, "ScrollingFrame", props, kids, attributes={"BaseScrollBar": bar})]
+
+    # TEXTBOX (2026-11-14, Balloon Wars U5.8): a player-typed field. Before this
+    # the kit had no input at all, so a code box had to be hand-built beside a
+    # generated page. Emits ONE TextBox (flat colour, corner, outline) whose
+    # PlaceholderText is the spec's "placeholder"; Text ships empty. A controller
+    # reads .Text by the node's NAME; "on": {"FocusLost": [...]} wires Enter.
+    if kind == "textbox":
+        col = resolve_colour(spec.get("colour", "well"), palette)
+        return [instance(name, "TextBox", {
+            **base, "BackgroundColor3": col3(col[1]), "BorderSizePixel": 0,
+            "Text": "", "PlaceholderText": str(spec.get("placeholder", "")),
+            "PlaceholderColor3": col3(resolve_colour(spec.get("placeholderColour", "softText"), palette)[1]),
+            "TextColor3": col3(resolve_colour(spec.get("textColour", "#FFFFFF"), palette)[1]),
+            "TextScaled": True, "ClearTextOnFocus": False, "FontFace": font_face(),
+            "TextXAlignment": {"center": "Center", "left": "Left",
+                               "right": "Right"}[spec.get("align", "center")],
+        }, [instance("Corner", "UICorner", {"CornerRadius": {"UDim": corner_udim(spec, theme)}}),
+            _stroke(theme["stroke"], theme["outline"])] + _text_cap(spec) + kids)]
+
     # A transparent frame needs no colour. Resolving one first crashed every theme
     # without a "panel" key (the default theme always had one).
     if kind == "frame" and (spec.get("transparent") or not spec.get("colour")):
+        # "stroke": {"colour", "thickness"} (added 2026-11-27, Last One Standing):
+        # a transparent frame that is ONLY an outline - a highlight / focus ring.
+        # Before this a transparent frame emitted no UIStroke at all, so a
+        # `"outline": true` focus ring shipped invisible while the PNG drew it.
+        if spec.get("stroke"):
+            st = spec["stroke"]
+            corner = instance("Corner", "UICorner",
+                              {"CornerRadius": {"UDim": corner_udim(spec, theme)}})
+            ring = _stroke(float(st.get("thickness", theme["stroke"])), theme["outline"],
+                           colour=resolve_colour(st.get("colour", "outline"), palette)[1])
+            kids = [corner, ring] + kids
         return [instance(name, "Frame", {**base, "BackgroundTransparency": 1}, kids)]
-    col = resolve_colour(spec.get("colour", "panel"), palette)
-    corner = spec.get("corner", theme["corner"])
+    # GHOST BUTTON (2026-11-26): a transparent TextButton, no shadow, face or
+    # stroke - the touch target for a part of a control that draws its own look
+    # (a segment of a segmented selector). Children, padding and layout as usual.
+    if kind == "button" and spec.get("ghost"):
+        gp = {**base, "BackgroundTransparency": 1, "Text": "", "AutoButtonColor": False}
+        # A ghost button may carry a flat fill ("colour" + "alpha"): a tap-to-
+        # close dim backdrop is one clickable full-screen rectangle.
+        if spec.get("colour"):
+            gp["BackgroundColor3"] = col3(resolve_colour(spec["colour"], palette)[1])
+            gp["BackgroundTransparency"] = float(spec.get("alpha", 0))
+            gp["BorderSizePixel"] = 0
+        return [instance(name, "TextButton", gp, kids,
+                         attributes=motion_attrs(spec) or None)]
+    col = gradient_slice(resolve_colour(spec.get("colour", "panel"), palette), spec)
     corner_inst = instance("Corner", "UICorner",
-                           {"CornerRadius": {"UDim": [corner if corner <= 1 else 0,
-                                                      0 if corner <= 1 else int(corner)]}})
+                           {"CornerRadius": {"UDim": corner_udim(spec, theme)}})
 
     if kind == "frame":
         props = {**base}
@@ -856,7 +1118,7 @@ def to_instances(spec, theme, palette, counter=None):
             "TextColor3": col3(resolve_colour(spec.get("textColour", "#FFFFFF"), palette)[1]),
             "TextXAlignment": "Center",
             **({"TextWrapped": True} if spec.get("wrap") else {}),
-        }, ([_stroke(tstroke, theme["outline"], "Bevel")] if tstroke else []) + _text_cap(spec))
+        }, ([_stroke(tstroke, theme["outline"], "Bevel", mode="Contextual")] if tstroke else []) + _text_cap(spec))
 
     aspect = None
     if spec.get("aspect"):
@@ -930,7 +1192,51 @@ def _text_cap(spec):
     px = int(h * spec.get("textScale", 0.62))
     if px < 6:
         return []
+    # DESIGN PX ARE EM PX; ROBLOX TextSize IS LINE HEIGHT (2026-11-26). The
+    # preview draws a font at `px` em (PIL), Roblox sizes text by the font's whole
+    # line (ascent + descent), which for Fredoka is 1.22 em: TextService measured
+    # "Settings" at TextSize 100 as 323px wide where PIL draws it 389px. Capping at
+    # the design px made every Studio label 18% smaller than the mockup, so the
+    # same boxes looked oversized around their text. Convert, then cap.
+    px = int(round(px * line_ratio()))
     return [instance("SizeCap", "UITextSizeConstraint", {"MaxTextSize": px})]
+
+
+_LINE_RATIO = {}
+
+
+def line_ratio() -> float:
+    """Line height / em for the theme font, from the preview font's metrics."""
+    key = STYLE["font"]
+    if key not in _LINE_RATIO:
+        a, d = load_font(1000).getmetrics()
+        _LINE_RATIO[key] = (a + d) / 1000
+    return _LINE_RATIO[key]
+
+
+def corner_udim(spec, theme):
+    """The UICorner value for a node, from the radius resolve() computed.
+
+    Pills ship as Scale 0.5 (exact at any size). Everything else ships as an
+    OFFSET radius; scale_layout records it as BaseCorner and ScaleLayout.luau
+    multiplies it by the canvas factor, so it scales with the screen like every
+    other measurement but no longer with the element's own size.
+    """
+    got = RESOLVED_R.get(id(spec))
+    if got is None:  # not resolved (called outside main); fall back to the spec
+        c = spec.get("corner", theme.get("corner", "auto"))
+        if isinstance(c, (int, float)) and not isinstance(c, bool):
+            return [c, 0] if c <= 1 else [0, int(c)]
+        if c == "pill":
+            return [0.5, 0]
+        return [0, int(radius_tokens(theme).get(c, radius_tokens(theme)["md"]))]
+    r, mode = got
+    if mode == "pill":
+        return [0.5, 0]
+    if mode == "scale":
+        c = spec.get("corner", theme.get("corner"))
+        return [c, 0]
+    return [0, int(round(r))]
 
 
 FADE_ROTATION = {"right": 0, "left": 180, "down": 90, "up": -90}
@@ -986,11 +1292,22 @@ def _gradient(col):
     })
 
 
-def _stroke(thickness, outline_hex, join=None, colour=None):
-    props = {"Thickness": thickness, "ApplyStrokeMode": "Border",
+def _stroke(thickness, outline_hex, join=None, colour=None, mode="Border"):
+    # mode "Contextual" outlines the GLYPHS of the parent TextLabel/TextButton;
+    # "Border" outlines the parent's RECTANGLE. Text outlines were emitted as
+    # Border until 2026-11-07, so every transparent label in a Balloon Wars HUD
+    # drew an empty box round its text (and round "" lines) in game, while the
+    # PNG mockup drew a glyph outline - verify_ui could not see it.
+    props = {"Thickness": thickness, "ApplyStrokeMode": mode,
              "Color": col3(colour if colour else hex_rgb(outline_hex))}
     if join:
         props["LineJoinMode"] = join
+    if mode == "Border":
+        # INSIDE, like the preview (PIL strokes inward). Roblox defaults to
+        # Outer, which grew every frame by a stroke per side and ate the gaps:
+        # between depth-stack rows two outer strokes (2 x 3.5px) were wider than
+        # the 5.9px gap left under the shadow, so rows fused (Studio, 2026-11-26).
+        props["BorderStrokePosition"] = "Inner"
     return instance("Stroke", "UIStroke", props)
 
 
@@ -998,17 +1315,31 @@ def _layout_instance(lay):
     if lay.get("type") == "grid":
         cw, ch = lay["cell"]
         gap = lay.get("gap", 8)
-        return instance("Layout", "UIGridLayout", {
-            "CellSize": {"UDim2": [[0, int(cw)], [0, int(ch)]]},
-            "CellPadding": {"UDim2": [[0, int(gap)], [0, int(gap)]]},
-            "SortOrder": "LayoutOrder"})
+        props = {"CellSize": {"UDim2": [[0, int(cw)], [0, int(ch)]]},
+                 "CellPadding": {"UDim2": [[0, int(gap)], [0, int(gap)]]},
+                 "SortOrder": "LayoutOrder"}
+        # "align": "center" centres the columns (2026-11-13: in a scroll the
+        # cells are floored to whole px, and the spare px all fell on the right)
+        if lay.get("align") in ("center", "end"):
+            props["HorizontalAlignment"] = {"center": "Center", "end": "Right"}[lay["align"]]
+        return instance("Layout", "UIGridLayout", props)
+    # `align` is the MAIN axis and the cross axis is centred - which is what
+    # resolve() draws. Until 2026-11-26 a VERTICAL list got align on its CROSS
+    # axis and VerticalAlignment = Center on its main axis, so Roblox centred the
+    # whole column: in a fixed body the rows floated mid-panel instead of under
+    # the header, and in a ScrollingFrame the overflow went ABOVE the top, out of
+    # reach (the first three settings rows were unscrollable). The preview drew
+    # them top-aligned, so only Studio could show it.
+    a = lay.get("align", "start")
+    horiz = lay.get("dir") == "x"
+    main_h = {"start": "Left", "center": "Center", "end": "Right"}[a]
+    main_v = {"start": "Top", "center": "Center", "end": "Bottom"}[a]
     return instance("Layout", "UIListLayout", {
-        "FillDirection": "Horizontal" if lay.get("dir") == "x" else "Vertical",
+        "FillDirection": "Horizontal" if horiz else "Vertical",
         "Padding": {"UDim": [0, int(lay.get("gap", 8))]},
         "SortOrder": "LayoutOrder",
-        "HorizontalAlignment": {"start": "Left", "center": "Center",
-                                "end": "Right"}[lay.get("align", "start")],
-        "VerticalAlignment": "Center"})
+        "HorizontalAlignment": main_h if horiz else "Center",
+        "VerticalAlignment": "Center" if horiz else main_v})
 
 
 # --------------------------------------------------------------------------- luau
@@ -1027,21 +1358,48 @@ def luau(root):
     CanvasFrame was missing from this path too. Emitting from the one root makes
     both impossible.
 
-    A same-named ScreenGui already in StarterGui is replaced, so re-pasting a
+    A same-named ScreenGui already in StarterGui is replaced, so re-running a
     page does not stack two copies.
+
+    THREE STUDIO-MCP RULES this emitter follows:
+
+    - INSTANCES LIVE IN A TABLE, NOT IN LOCALS. Luau allows 200 locals per
+      function, and the old `local o1 .. local oN` form failed to COMPILE on any
+      page past about 200 instances ("Out of local registers") - a shop grid gets
+      there easily. `o[i]` has no such limit.
+    - IT REFUSES TO DESTROY SCRIPTS. In a Studio-first project the place file is
+      the source of truth, and people drop a LocalScript inside a ScreenGui.
+      Replacing the page would delete it with no warning. If the old ScreenGui
+      holds any script, the builder errors and changes nothing; move the script
+      to StarterPlayerScripts (where controllers belong) and run it again.
+    - IT IS ONE UNDO STEP. The rebuild is wrapped in a ChangeHistoryService
+      recording, so Ctrl+Z in Studio restores the previous page. The tree is built
+      outside the DataModel and parented once, which keeps the single unyielding
+      .Parent write as small as the page itself.
     """
     name = root["name"]
-    lines = ["-- generated by ui_build.py; paste into execute_luau",
+    lines = ["-- generated by ui_build.py; send to the Studio MCP's execute_luau (datamodel_type Edit)",
              "local StarterGui = game:GetService('StarterGui')",
+             "local History = game:GetService('ChangeHistoryService')",
              f"local old = StarterGui:FindFirstChild('{name}')",
-             "if old then old:Destroy() end",
+             "if old then",
+             "\tfor _, d in ipairs(old:GetDescendants()) do",
+             "\t\tif d:IsA('LuaSourceContainer') then",
+             f"\t\t\terror('[ui] {name} contains ' .. d:GetFullName() .. ' - move scripts out "
+             "(to StarterPlayerScripts) before rebuilding; nothing was changed', 0)",
+             "\t\tend",
+             "\tend",
+             "end",
+             "local rec = nil",
+             f"pcall(function() rec = History:TryBeginRecording('Build {name}') end)",
+             "local o = {}",
              ""]
     idx = [0]
 
     def emit(node, parent):
         idx[0] += 1
-        v = f"o{idx[0]}"
-        lines.append(f"local {v} = Instance.new('{node['className']}')")
+        v = f"o[{idx[0]}]"
+        lines.append(f"{v} = Instance.new('{node['className']}')")
         if node.get("name"):
             lines.append(f"{v}.Name = {lua_value(node['name'], prop='Name')}")
         for k, val in (node.get("properties") or {}).items():
@@ -1057,8 +1415,12 @@ def luau(root):
         return v
 
     top = emit(root, None)
-    lines += ["", f"{top}.Parent = StarterGui",
-              f"print('[ui] built {name} with', #{top}:GetDescendants(), 'descendants')"]
+    lines += ["", "if old then old:Destroy() end",
+              f"{top}.Parent = StarterGui",
+              "if rec then History:FinishRecording(rec, Enum.FinishRecordingOperation.Commit) end",
+              f"local msg = '[ui] built {name} with ' .. #{top}:GetDescendants() .. ' descendants'",
+              "print(msg)",
+              "return msg"]
     return "\n".join(lines)
 
 
@@ -1184,9 +1546,19 @@ def lua_value(v, prop: str | None = None, is_attribute: bool = False):
 # --------------------------------------------------------------------------- enum fix
 
 ENUM_PROPS = {"ScaleType", "TextXAlignment", "ApplyStrokeMode", "LineJoinMode",
+              "BorderStrokePosition",
               "ZIndexBehavior", "TextYAlignment",
               "SortOrder", "FillDirection", "HorizontalAlignment",
-              "VerticalAlignment", "DominantAxis"}
+              "VerticalAlignment", "DominantAxis",
+              "ScrollingDirection", "AutomaticCanvasSize", "VerticalScrollBarInset",
+              "ScreenInsets"}
+
+
+# The ENUM is not always named after the property. Measured 2026-11-13 in
+# Studio: `Enum.AutomaticCanvasSize` does not exist ("is not a valid member of
+# Enum") and took the whole Shop page down - the property's enum is AutomaticSize.
+ENUM_TYPE = {"AutomaticCanvasSize": "AutomaticSize", "VerticalScrollBarInset": "ScrollBarInset",
+             "HorizontalScrollBarInset": "ScrollBarInset"}
 
 
 def qualify_enums(node):
@@ -1197,7 +1569,7 @@ def qualify_enums(node):
     """
     for k, v in (node.get("properties") or {}).items():
         if k in ENUM_PROPS and isinstance(v, str) and not v.startswith("Enum."):
-            node["properties"][k] = f"{k}.{v}"
+            node["properties"][k] = f"{ENUM_TYPE.get(k, k)}.{v}"
     for c in node.get("children") or []:
         qualify_enums(c)
     return node
@@ -1205,23 +1577,176 @@ def qualify_enums(node):
 
 # --------------------------------------------------------------------------- cli
 
+TEXT_CLASSES = {"TextLabel", "TextButton", "TextBox"}
+
+
+def text_stroke_boxes(node, path=""):
+    """Every UIStroke on a text object whose mode is not Contextual.
+
+    A Border-mode stroke on a TextLabel outlines the label's RECTANGLE, so a
+    transparent label draws an empty box round its text - and a box with
+    nothing in it when the text is "". The PNG mockup draws a glyph outline, so
+    the mockup and verify_ui both passed while the game showed boxes (Balloon
+    Wars HUD, 2026-11-07). The build refuses such a tree."""
+    bad = []
+    here = f"{path}/{node.get('name', node.get('className'))}"
+    kids = node.get("children") or []
+    props = node.get("properties") or {}
+    # An OPAQUE TextBox is an input field: its Border outline is the field's
+    # edge, drawn on purpose (U5.8 code box). A transparent one still fails.
+    field = node.get("className") == "TextBox" and props.get("BackgroundTransparency", 0) < 1
+    if node.get("className") in TEXT_CLASSES and not field:
+        for k in kids:
+            if k.get("className") == "UIStroke" and \
+                    (k.get("properties") or {}).get("ApplyStrokeMode", "Contextual") != "Contextual":
+                bad.append(here)
+    for k in kids:
+        bad += text_stroke_boxes(k, here)
+    return bad
+
+
+# ------------------------------------------------------------ device previews
+#
+# THE REFERENCE PNG IS ONE DEVICE, NOT THE GAME (2026-11-26). It is the page at
+# 1280x720 with no phone boost. A Studio viewport under 800x500 is a PHONE to
+# ScaleLayout, which grows every holder 1.2x - so the same window filled 71% of
+# a 749px Studio view against 59% of the PNG, and the user read it as the scale
+# layout breaking the preview. These previews place each HOLDER exactly the way
+# references/ScaleLayout.luau does (canvas clamp, k, anchor + BaseOffset * k,
+# RelativeXX size, phone boost, fit-to-screen shrink), reading the attributes
+# from the emitted tree so they cannot drift from what ships.
+PREVIEW_DEVICES = [("phone", 844, 390), ("phone-small", 667, 375),
+                   ("tablet", 1024, 768), ("desktop", 1920, 1080)]
+PHONE_MAX_W, PHONE_MAX_H, PHONE_SCALE = 800, 500, 1.2   # = ScaleLayout.luau
+
+
+def device_layout(inst_root, W, H, ref_w=1280, touch=False):
+    """-> (canvas rect, [(holder instance, (left, top, w, h), fitScale)])"""
+    cw = min(W, 2 * H)
+    ox0, oy0 = (W - cw) / 2, 0.0
+    k = cw / ref_w
+    phone = W < PHONE_MAX_W or H < PHONE_MAX_H
+    canvas_attrs = next(c for c in inst_root["children"] if c.get("name") == "CanvasFrame").get("attributes") or {}
+    dev = (float(canvas_attrs.get("PhoneScale", PHONE_SCALE)) if phone
+           else float(canvas_attrs.get("TabletScale", 1)) if touch else 1.0)
+    out = []
+
+    def collect(insts):
+        for ch in insts:
+            if ch["className"].startswith("UI"):
+                continue
+            a = ch.get("attributes") or {}
+            if not a.get("UIHolder"):
+                collect(ch.get("children") or [])   # a full-canvas backdrop
+                continue
+            if a.get("ShowOn") == ("notPhone" if phone else "phone"):
+                continue   # this device class never shows the holder
+            pr = ch["properties"]
+            ax, ay = pr["AnchorPoint"]["Vector2"]
+            ox, oy = a.get("BaseOffsetX", 0), a.get("BaseOffsetY", 0)
+            if phone and "PhoneAnchorX" in a:
+                ax, ay = a["PhoneAnchorX"], a["PhoneAnchorY"]
+                ox, oy = a["PhoneOffsetX"], a["PhoneOffsetY"]
+            elif "BaseAnchorX" in a:
+                ax, ay = a["BaseAnchorX"], a["BaseAnchorY"]
+            sx, sy = ax, ay
+            if not phone and "BaseScaleX" in a:
+                sx, sy = a["BaseScaleX"], a["BaseScaleY"]
+            (wx, _), (wy, _) = pr["Size"]["UDim2"]
+            hw, hh = wx * cw, wy * cw                  # RelativeXX: both from width
+            mk = dev if canvas_attrs.get("BoostMargins") else 1.0
+            px, py = ox0 + sx * cw + ox * k * mk, oy0 + sy * H + oy * k * mk
+            margin = 2 * 12 * k
+            fit = dev
+            if hh > 0:
+                fit = min(fit, (H - margin) / hh)
+            if hw > 0:
+                fit = min(fit, (W - margin) / hw)
+            fit = max(0.5, fit)
+            fw, fh = hw * fit, hh * fit
+            out.append((ch, (px - ax * fw, py - ay * fh, fw, fh), fit))
+    collect(next(c for c in inst_root["children"] if c.get("name") == "CanvasFrame").get("children") or [])
+    return (ox0, oy0, cw, H), k, phone, out
+
+
+def render_devices(png_root, inst_root, theme, palette, icons, ref, out_dir, stem,
+                   devices):
+    by_name = {n.spec.get("name"): n for n in png_root.children if n.spec.get("name")}
+    for n in png_root.children:      # holders inside a full-screen backdrop
+        for c in n.children:
+            by_name.setdefault(c.spec.get("name"), c)
+    clear = {**theme, "backdrop": "transparent", "backdropImage": None}
+    pad = theme.get("shadowOffset", 7) + theme["stroke"] + 4
+    for dname, W, H in devices:
+        (cx, cy, cw, ch), k, phone, holders = device_layout(inst_root, W, H, ref[0], touch=dname == "tablet")
+        dev_boost = float((next(c for c in inst_root["children"] if c.get("name") == "CanvasFrame").get("attributes") or {})
+                          .get("PhoneScale", PHONE_SCALE))
+        RENDER_PHONE[0] = phone
+        bd = theme.get("backdrop", "#7FB2E5")
+        img = (v_gradient((W, H), hex_rgb(bd[0]), hex_rgb(bd[1])) if isinstance(bd, list)
+               else Image.new("RGB", (W, H), hex_rgb(bd))).convert("RGBA")
+        notes = []
+        for inst, (lx, ty, fw, fh), fit in holders:
+            node = by_name.get(inst.get("name"))
+            if node is None:
+                continue
+            x, y, w, h = node.rect
+            fake = Node({"type": "root"}, (0, 0, ref[0], ref[1]))
+            fake.children = [node]
+            layer = render(fake, clear, palette, icons, ref)
+            crop = layer.crop((int(x - pad), int(y - pad), int(x + w + pad), int(y + h + pad)))
+            f = fw / w
+            crop = crop.resize((max(1, round(crop.width * f)), max(1, round(crop.height * f))),
+                               Image.LANCZOS)
+            img.alpha_composite(crop, (round(lx - pad * f), round(ty - pad * f)))
+            notes.append(f"{inst.get('name')} {fw:.0f}x{fh:.0f}"
+                         + (f" (shrunk to fit, x{fit:.2f})" if fit < (dev_boost if phone else 1) else ""))
+        RENDER_PHONE[0] = False
+        dest = out_dir / f"{stem}.{dname}.png"
+        img.convert("RGB").save(dest)
+        print(f"[png]   {dest}  {W}x{H} {f'PHONE x{dev_boost}' if phone else ''} k={k:.3f}: "
+              + ", ".join(notes))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("spec")
     ap.add_argument("--out", required=True)
     ap.add_argument("--icons", default=None)
     ap.add_argument("--png", action="store_true")
-    ap.add_argument("--model", action="store_true")
+    ap.add_argument("--model", action="store_true",
+                    help="also write a Rojo .model.json (only for Rojo-synced projects)")
     ap.add_argument("--luau", action="store_true")
+    ap.add_argument("--components-path", default="ReplicatedStorage.Shared.UI.Components",
+                    help="fusion: instance path of the Components folder the page requires "
+                         "(on disk: src/shared/UI/Components)")
+    ap.add_argument("--target", choices=["fusion", "react", "vide"], default=None,
+                    help="also emit the page as a component for this UI framework, "
+                         "to <out>/<target>/<Page>.luau (see framework_emit.py)")
+    ap.add_argument("--require-path", default=None,
+                    help="dot path of the framework module, e.g. "
+                         "ReplicatedStorage.Packages.Fusion (default per target)")
     ap.add_argument("--icon-map", default=None,
                     help="icons.json from upload_icons.py; without it the emitted "
                          "tree carries named placeholders instead of asset ids")
+    ap.add_argument("--layout", choices=["scale", "offset"], default=None,
+                    help="scale (default): canvas 1x1 + 2:1 aspect clamp, RelativeXX "
+                         "holders anchored by screen edge, children in scale - see "
+                         "scale_layout.py and references/ScaleLayout.luau. offset: the "
+                         "pre-2026-11-07 1280x720 offsets + one canvas UIScale, which "
+                         "letterboxes on non-16:9 screens. A spec's \"layout\" key wins.")
+    ap.add_argument("--device", action="append", default=[],
+                    help="extra device preview, WxH (e.g. your Studio viewport, 749x381); "
+                         "scale pages always get phone, phone-small, tablet, desktop")
     ap.add_argument("--keep-content", action="store_true",
                     help="keep Image ids in the .model.json (default strips them; "
                          "see strip_content_for_rojo for the live-sync risk)")
     args = ap.parse_args()
-    if not (args.png or args.model or args.luau):
-        args.png = args.model = args.luau = True  # no output named = build all three
+    if not (args.png or args.luau):
+        # Studio-first default: the PNG to judge and the Luau builder to send to
+        # execute_luau. --model adds the Rojo .model.json on top; it is never
+        # built unasked, because a Studio project has nothing to read it.
+        args.png = args.luau = True
 
     if args.icon_map and Path(args.icon_map).exists():
         ICON_IDS.update({k: v for k, v in
@@ -1249,18 +1774,59 @@ def main() -> int:
     root_spec = {"type": "root", "name": stem, "size": [1, 0, 1, 0],
                  "children": spec["children"]}
 
+    png_root = None
     if args.png:
         root = resolve(root_spec, (0, 0, size[0], size[1]), theme)
+        png_root = root
         img = render(root, theme, palette, icons, size)
         img.convert("RGB").save(out / f"{stem}.png")
         print(f"[png]   {out / f'{stem}.png'}  {size[0]}x{size[1]}"
               f"  {sum(1 for _ in walk(root))} nodes")
+        # A SCROLL'S CONTENT BELOW THE FOLD. The page PNG shows what a player
+        # sees before scrolling, which left everything below the fold unreviewed
+        # (found by a test agent, 2026-11-26). Each scroll also renders UNROLLED.
+        for n in walk(root):
+            if n.spec.get("type") != "scroll" or not n.children:
+                continue
+            sx, sy, sw, sh = n.rect
+            bottom = max(c.rect[1] + c.rect[3] for c in walk(n) if c is not n)
+            full_h = int(max(sy + sh, bottom + pad4(n.spec.get("padding", 0))[2] + 16))
+            bg = palette.get(n.spec.get("previewColour", "panel"), "#FFFFFF")
+            fake = Node({"type": "root"}, (0, 0, size[0], full_h))
+            fake.children = n.children
+            tall = render(fake, {**theme, "backdrop": bg, "backdropImage": None},
+                          palette, icons, (size[0], full_h))
+            crop = tall.crop((int(sx), int(sy), int(sx + sw), full_h))
+            name = n.spec.get("name", "Scroll")
+            crop.convert("RGB").save(out / f"{stem}.{name}.unrolled.png")
+            print(f"[png]   {out / f'{stem}.{name}.unrolled.png'}  scroll content, unrolled")
 
-    if args.model or args.luau:
+    if args.model or args.luau or args.target:
         # Measure BEFORE emitting: the emitter needs resolved pixel heights.
         measure_heights(root_spec, theme, size)
         tree = [i for c in spec["children"] for i in to_instances(c, theme, palette)]
         root = build_root(spec, stem, tree)
+        boxes = text_stroke_boxes(root)
+        if boxes:
+            print(f"FAIL {stem}: text outline drawn as a Border box on: " + ", ".join(boxes))
+            return 1
+        layout = spec.get("layout") if isinstance(spec.get("layout"), str) else None
+        layout = layout or args.layout or "scale"
+        if layout == "scale":
+            import scale_layout
+            scale_layout.transform(root, size[0], size[1], spec)
+            leaks = scale_layout.offset_leaks(root)
+            if leaks:
+                print(f"FAIL {stem}: offsets left on a scale page (they will not scale): "
+                      + ", ".join(leaks[:12]) + (" ..." if len(leaks) > 12 else ""))
+                return 1
+            print(f"[layout] {stem}: scale (needs references/ScaleLayout.luau at runtime)")
+            if png_root is not None:
+                devs = list(PREVIEW_DEVICES)
+                for d in args.device:
+                    dw, dh = (int(v) for v in d.lower().split("x"))
+                    devs.append((f"{dw}x{dh}", dw, dh))
+                render_devices(png_root, root, theme, palette, icons, size, out, stem, devs)
         # ONE ROOT, TWO TRANSPORTS, and the copy is the point. The .model.json and
         # the Luau builder used to be assembled separately: the Luau had NO
         # CanvasFrame at all (so a pasted page and a Rojo page were different
@@ -1283,6 +1849,29 @@ def main() -> int:
         if args.luau:
             (out / f"{stem}.lua").write_text(luau(qualify_enums(copy.deepcopy(root))))
             print(f"[luau]  {out / f'{stem}.lua'}")
+        if args.target:
+            # Same root, third transport. The instance builder above is still
+            # what you send to execute_luau for an EDIT-MODE preview: a framework
+            # page only exists at runtime, so a screenshot needs the builder.
+            import framework_emit as fe
+            req = args.require_path or fe.DEFAULT_PATHS[args.target]
+            tdir = out / args.target
+            tdir.mkdir(parents=True, exist_ok=True)
+            if args.target == "fusion":
+                # Component-based: a page plus Components/<Name>.luau files.
+                files = fe.fusion(qualify_enums(copy.deepcopy(root)), lua_value, req,
+                                  args.components_path)
+                for rel, code in files.items():
+                    if rel == f"{root['name']}.luau":
+                        rel = f"{stem}.luau"
+                    dest = tdir / rel
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_text(code)
+                    print(f"[fusion] {dest}")
+            else:
+                code = fe.EMITTERS[args.target](qualify_enums(copy.deepcopy(root)), lua_value, req)
+                (tdir / f"{stem}.luau").write_text(code)
+                print(f"[{args.target}] {tdir / f'{stem}.luau'}  (requires {req})")
     return 0
 
 
@@ -1298,8 +1887,10 @@ def build_root(spec, stem, tree):
     """The ScreenGui instance tree both transports emit.
 
     The CanvasFrame convention: one full-size transparent parent so the page
-    never floats on the ScreenGui and 0-1 means the screen. RESPONSIVENESS lives
-    in ONE UIScale, mapping the reference resolution to the player's viewport.
+    never floats on the ScreenGui and 0-1 means the screen. The tree built here
+    is in OFFSET at the reference resolution; by default main() then converts it
+    to the SCALE layout (scale_layout.py), which drops the canvas UIScale below.
+    With --layout offset, RESPONSIVENESS lives in that ONE UIScale.
 
     `scaleOn` says where that UIScale goes:
       "canvas" (default)  under the CanvasFrame, driven by the skill's
@@ -1321,21 +1912,36 @@ def build_root(spec, stem, tree):
         "Position": {"UDim2": [[0.5, 0], [0.5, 0]]},
         "AnchorPoint": {"Vector2": [0.5, 0.5]},
         "BackgroundTransparency": 1},
-        ([] if on_screen else [scale]) + tree,
-        attributes={"RefWidth": ref[0], "RefHeight": ref[1]})
+        ([] if on_screen else [scale]) + [n for n in tree if not n.get("_fullscreen")],
+        attributes={"RefWidth": ref[0], "RefHeight": ref[1],
+                    **({"PhoneScale": float(spec["phoneScale"])} if spec.get("phoneScale") else {}),
+                    **({"TabletScale": float(spec["tabletScale"])} if spec.get("tabletScale") else {}),
+                    # a page that sets its own boost also boosts holder margins
+                    **({"BoostMargins": True} if spec.get("phoneScale") or spec.get("tabletScale")
+                       else {})})
+    screen_level = [n for n in tree if n.get("_fullscreen")]
     enabled = spec.get("enabled", page_kind == "hud")
-    return instance(stem, "ScreenGui", {
+    # Page-level "bind" (added 2026-11-26, Last One Standing S10): a page whose
+    # visibility is game STATE (survivor HUD <-> ghost HUD, a modal opened by a
+    # key) binds `Enabled` here instead of a controller poking gui.Enabled after
+    # mount, so the gate still lists the prop and a dead binding still shows.
+    # "screenInsets" picks the ScreenGui safe area ("CoreUISafeInsets" keeps a
+    # HUD clear of the notch and the Roblox top bar on phones).
+    gui_props = {
         "DisplayOrder": spec.get("displayOrder",
                                  DISPLAY_ORDER.get(page_kind, DISPLAY_ORDER["page"])),
         "ResetOnSpawn": False,
         "ZIndexBehavior": "Sibling",
         "IgnoreGuiInset": bool(spec.get("ignoreGuiInset", False)),
-        "Enabled": bool(enabled)},
-        ([scale] if on_screen else []) + [canvas],
-        # Page-level attributes pass straight through, so a spec can tell the
-        # client something about the SCREEN that no element carries.
+        "Enabled": bool(enabled)}
+    if spec.get("screenInsets"):
+        gui_props["ScreenInsets"] = str(spec["screenInsets"])
+    root = instance(stem, "ScreenGui", gui_props,
+        ([scale] if on_screen else []) + screen_level + [canvas],
         attributes={"UIKind": page_kind, **_open_attrs(), **(spec.get("attributes") or {})})
-
+    if spec.get("bind"):
+        root["_bindProps"] = dict(spec["bind"])
+    return root
 
 if __name__ == "__main__":
     raise SystemExit(main())

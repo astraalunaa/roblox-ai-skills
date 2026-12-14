@@ -26,6 +26,13 @@ So, with no hand work:
     upload_animation.py --dump work/anim/upload/dump.json --out work/anim/upload --build --upload
 
 Environment: ROBLOX_API_KEY (Assets write), ROBLOX_USER_ID or ROBLOX_GROUP_ID.
+
+THE CREATOR MUST BE THE UNIVERSE'S OWNER (2026-11-08). A game can only load an
+Animation owned by the same creator as the experience. Five clips uploaded to the
+user played in an unpublished place and ALL failed "User is not authorized to
+access Asset" once the place was published to a group. If the game lives in a
+group, set ROBLOX_GROUP_ID to that group (check with execute_luau:
+game.CreatorType / game.CreatorId) before uploading.
 """
 from __future__ import annotations
 
@@ -163,6 +170,9 @@ def main() -> int:
     if not a.folder:
         raise SystemExit("--folder is required: the apply script must point at THIS game's clips")
     creator = {"groupId": str(gid)} if gid else {"userId": str(uid)} if uid else None
+    if not gid:
+        print("[warn] uploading to a USER. If the game's universe is group-owned, these clips will "
+              "fail 'not authorized' in it: set ROBLOX_GROUP_ID to the owning group.")
     if not creator:
         raise SystemExit("set ROBLOX_USER_ID or ROBLOX_GROUP_ID")
     ids_path = out / "animation_ids.json"

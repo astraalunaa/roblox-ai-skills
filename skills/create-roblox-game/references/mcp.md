@@ -99,7 +99,8 @@ toggle**, and the second is to **not be on the bleeding edge during it**.
 
 1. **Exactly one MCP server connected. Never two.** Two long-polling plugins is
    the duplicate-server deadlock already seen in practice, and it is the same
-   failure shape as the Rojo double-connection that killed every Knit controller.
+   failure shape as the Rojo double-connection, where two copies of every module
+   make `require` silently pick one.
 2. **Check the toggle after any Studio update.** Known open bug, no fix.
 3. **Expect a disconnect every 5 to 15 minutes and treat it as routine.** Under
    the pipeline's rules, restarting a stuck MCP server is a free intervention

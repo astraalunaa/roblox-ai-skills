@@ -38,12 +38,16 @@ another way. The live check in Step 5 is what counts. Then ask which parts they 
 order for someone new:
 
 1. **Code** (`roblox-code`): Rojo, Wally, Lune, Selene, StyLua. Free.
-   Easiest route is a toolchain manager: install Rokit (or Aftman), then
-   `rokit add rojo-rbx/rojo`, `rokit add UpliftGames/wally`,
+   Easiest route is a toolchain manager: install Rokit (not Aftman: every scaffold pins tools in `rokit.toml`), then
+   `rokit add rbxrootx/roxo-mcp roxo` (Roxo: a drop-in Rojo with Studio
+   auto-connect and an MCP server; also pin it as `rojo` in each game's
+   `rokit.toml`, then run `roxo plugin install` once), `rokit add UpliftGames/wally`,
    `rokit add lune-org/lune`, `rokit add Kampfkarren/selene`,
    `rokit add JohnnyMorganz/StyLua` (repo names can change; check each
    project's README). The scaffolder also writes these into the game's own
-   toolchain file.
+   `rokit.toml` with pinned versions (Roxo 7.7.0+roxo.1 as roxo and rojo, selene 0.32.0, StyLua 2.6.0, lune 0.11.0),
+   plus a `.mcp.json` registering `roxo mcp`. Plain `rokit add rojo-rbx/rojo` still works;
+   syncing then falls back to the manual Connect (`create-roblox-game/references/sync.md`).
 2. **Roblox Studio MCP.** The official one that ships with Roblox Studio. In
    Studio, enable it from the Assistant / MCP settings, then add it to Claude
    Code as the setup screen describes. Confirm with `claude mcp list`. Every

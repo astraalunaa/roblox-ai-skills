@@ -1,6 +1,6 @@
 ---
 name: roblox-code
-description: Write the Luau for a Roblox game the way it survives contact with a real playtest - server-authoritative, Knit services and controllers, plain RemoteEvents, every tunable in Config, every rule that can be pure written as a pure Core module with a headless spec - and PROVE it on disk before Studio ever sees it, through four gates (rojo build, lune run test, selene, stylua) that run in about a second and need no Studio at all. Scaffolds a complete project that is green on all four before a line of game code exists. Use whenever the user wants Roblox game code written, a game project set up, Rojo/Wally/Knit wired up, gameplay systems or services built, code reviewed for exploitability or replication bugs, or asks why their remote fires but nothing happens, why a script edit had no effect, why duplicate modules appeared, or why the character fights their own movement code.
+description: Write the Luau for a Roblox game the way it survives contact with a real playtest - server-authoritative, plain ModuleScript services and controllers booted in an explicit order (NO framework: Knit was archived in 2024 and is not used), Scribe for player data and round state, Fusion 0.3 for UI state, plain RemoteEvents for transient events, every tunable in Config, every rule that can be pure written as a pure Core module with a headless spec - and PROVE it on disk before Studio ever sees it, through four gates (rojo build, lune run test, selene, stylua) that run in about a second and need no Studio at all. Scaffolds a complete project that is green on all four before a line of game code exists. Toolchain is Rokit (rokit.toml), never Aftman. Use whenever the user wants Roblox game code written, a game project set up, Rojo/Wally/Rokit wired up, services or controllers scaffolded, player data or round state stored (Scribe), Fusion state or UI controllers written, gameplay systems built, code reviewed for exploitability or replication bugs, asks whether to use Knit or a service framework (answer: no - archived, plain modules), or asks why their remote fires but nothing happens, why a script edit had no effect, why duplicate modules appeared, or why the character fights their own movement code.
 ---
 
 # Roblox code that can be proven without Studio
@@ -24,7 +24,8 @@ write code on disk
   -> lune run test    does the pure logic still hold?     no engine, no Studio
   -> selene           lint
   -> stylua --check   format
-  -> rojo serve       Studio sees it     <- the FIRST time Studio is involved
+  -> sync            Studio sees it     <- the FIRST time Studio is involved
+                     (Roxo auto-connect -> Rojo manual connect -> MCP patch)
   -> playtest         a human, plus LogService
 ```
 
@@ -34,12 +35,13 @@ noise rather than signal.
 
 ---
 
-## The five standing rules
+## The seven standing rules
 
 These came out of a v1 post-mortem on a real game that had to be rebuilt. They
 are not style preferences.
 
-**1. Disk is the only source of truth.** Studio connects via `rojo serve`. Never
+**1. Disk is the only source of truth.** Studio syncs from disk (Roxo first,
+Rojo as fallback: `~/.claude/skills/create-roblox-game/references/sync.md`). Never
 edit a script inside Studio, never `set_script_source` over MCP. MCP is for
 geometry, inspection and screenshots. (v1 died of Studio-to-disk drift.)
 
@@ -47,16 +49,117 @@ geometry, inspection and screenshots. (v1 died of Studio-to-disk drift.)
 function can be written without touching an Instance, it must be. That is the
 only reason any of this is testable at all.
 
-**3. Gameplay and cross-client paths go through one `Net.luau`** of plain
-RemoteEvents, every name declared in one place. Knit is lifecycle and DI
-scaffolding, not transport. When you cannot watch the game run, the most
-primitive debuggable transport wins.
+**3. Transient gameplay events go through one `Net.luau`** of plain
+RemoteEvents, every name declared in one place (effects, feeds, one-shot
+cues). Services and Controllers own state and rules; neither is transport.
+When you cannot watch the game run, the most primitive debuggable transport wins. **State is
+not an event:** anything a client must be able to READ goes through Scribe
+(rule 6).
 
 **4. Cosmetics can never break gameplay.** Effects resolve async, fail inert,
 every one pcall-isolated. (v1's grapple was killed by a tracer.)
 
 **5. Every tunable lives in `src/shared/Config/`.** A balance pass must be a data
 edit, never a code edit.
+
+**6. Data: Scribe, one bundle.** `src/shared/Data/GameData.luau` is the only
+place state that replicates or persists is declared. Read `LIBDOCS/fusion.md`
+and `LIBDOCS/scribe.md` (copied into every scaffold; masters in
+`references/libdocs/`) before touching either library.
+
+| what | where in the bundle |
+|---|---|
+| saved player data | a plain declarator in `Template` (`Scribe.Int(0, {Min = 0})`) |
+| per-match player values (health, ammo, lives) | `Scribe.Session(...)` - never saved, owner sees it |
+| one player's value every client must see | `Scribe.Shared(Scribe.Session(...))` - small and slow only, it costs N^2 |
+| round / match state everyone reads (phase, timer end, scores) | `ServerStore`, written only by server Services |
+| a client asking the server to change data | `Data.Command(name, {Args = {...}}, handler)`; client `Data.Request`. Never a RemoteEvent |
+| a soft-currency purchase | `Data.Purchase` - atomic debit + grant |
+
+Studio always runs `Mode = Config.Data.StudioMode` (default `"Mock"`), so MCP
+playtests never touch a real DataStore. `Data.WaitForData(player)` returns nil
+if the player left - handle it, every time. Grant/Transaction callbacks never
+yield. A game whose plan declines `data_saving` still uses Scribe - for
+`Session` values and `ServerStore` - it just has no saved fields.
+
+**7. UI: Fusion 0.3, scoped, and generated.** Controllers expose `State`: a
+table of Fusion `StateObject`s holding RAW values (numbers, booleans, ids),
+read-only to UI, written only inside the controller (`value:set`). Actions
+return `{ Ok = boolean, Code = string? }`. Page modules are GENERATED by the
+`roblox-ui` skill (`ui_build.py --target fusion`) and never hand-edited. The UI
+is COMPONENT-BASED like React: reusable components in
+`src/shared/UI/Components/` (`function(scope, props) -> Instance`), pages in
+`src/client/UI/` that only compose them, and NO controller ever builds UI; `UIController.buildProps()` binds each page's `@unbound`
+props to controller State (formatting happens in a `scope:Computed` there).
+Scribe values reach Fusion through `src/client/Vendor/ScribeFusion.luau`. The
+UI never requires Scribe, Net or a remote. **The big trap:** model memory is
+Fusion 0.2. In 0.3 everything takes a scope - `scope:Value(0)`, `scope:Computed(function(use) return use(x) end)`,
+`peek(x)` not `x:get()`, `Fusion.doCleanup(scope)`. 0.2 code looks right and
+errors with `scopeMissing` at runtime.
+
+---
+
+## Services and Controllers are plain modules. There is no framework.
+
+**Knit is archived.** It was read-only from 2024-07-31, and its own ARCHIVAL.md
+is the argument, not a mood: services "can already work in this way out of the
+box" as ModuleScripts, and Knit's design "cannot fully benefit from types, and
+thus does not have good intellisense". Every workaround for that cost is a near
+re-implementation of Knit. So the scaffold does not use it, and neither does a
+new project.
+
+A Service is a ModuleScript returning a table. So is a Controller.
+
+```lua
+-- src/server/Services/FlockService.luau
+local FlockService = {
+	Name = "FlockService",
+	_sheep = {} :: { [number]: Sheep },
+}
+
+function FlockService.Init(services) end          -- construct; no sibling calls
+function FlockService.Start(services)              -- use siblings; everything exists
+	local WolfService = services.WolfService
+	WolfService.Killed:Connect(function(id) FlockService._remove(id) end)
+end
+
+return FlockService
+```
+
+The boot lists them in dependency order and `Shared/Core/Lifecycle.luau` runs
+**every Init, then every Start**:
+
+```lua
+Lifecycle.run({
+	require(script.Services.WolfService),
+	require(script.Services.FlockService),   -- may use anything ABOVE it
+})
+```
+
+Five things this buys, each of which Knit cost:
+
+- **Intellisense.** `services.WolfService` is the module's real type, so Studio
+  completes its methods and checks the call. Knit's service objects could not
+  carry their own types - its author names exactly that as the reason it was
+  archived.
+- **A readable order.** The boot is the dependency graph. Knit enumerated the
+  folder, so the order was whatever the filesystem said.
+- **No cycles.** Two services requiring each other is a recursive `require`,
+  which errors in Roblox. Here siblings are handed in, never required.
+- **No reflection.** No `AddServices(folder)`, no name magic, no duplicate-name
+  throw from a framework you do not control. Listing a module twice is caught by
+  `Lifecycle.run` with your own message.
+- **A testable rule.** "Every Init before any Start" is a spec in
+  `tests/Lifecycle.spec.luau`, not a comment. It is the one ordering mistake that
+  produces a half-built service and surfaces somewhere unrelated.
+
+`services` is a name -> module map (`Lifecycle.Services`), passed to both phases.
+Reach a sibling as `services.OtherThing`. Never in `Init`, always in `Start`.
+
+For one service to announce something to another, put a `Signal` on its own
+table (`FlockService.SheepLost = Signal.new()`); it reads exactly like the Knit
+version and needs no framework. Anything crossing to a client still goes through
+`Net.luau`.
 
 ---
 
@@ -97,7 +200,7 @@ of movement (scoring, elimination, rewards) must stay on the server.
 python ~/.claude/skills/roblox-code/scripts/new_project.py "Coin Dash" \
     --dir ~/Projects/CoinDash
 cd ~/Projects/CoinDash
-aftman install && wally install
+rokit install && wally install
 python ~/.claude/skills/roblox-code/scripts/check.py
 ```
 
@@ -107,10 +210,27 @@ A scaffold that cannot clear its own gates hides the first real failure behind
 noise, so step 0 of every build order is "the gates are green with nothing in
 the game yet".
 
-What the scaffold gives you: pinned toolchain (rojo 7.4.1, wally 0.3.2, selene
-0.28.0, stylua 0.20.0, lune 0.8.9), Knit + Promise + Signal + Trove, the boot
-pair, `Net.luau`, `GameConfig`, one worked Core module with its spec, the
-headless runner, and a build stamp in both boot scripts.
+What the scaffold gives you: a pinned `rokit.toml` (Roxo 7.7.0+roxo.1 under both
+`roxo` and `rojo`, wally 0.3.2,
+selene 0.32.0, stylua 2.6.0, lune 0.11.0), Signal + Trove +
+Fusion 0.3.0 + Scribe 2.6.1 (and **no service framework** - see above), the boot
+pair (both require the Scribe bundle and run `Core/Lifecycle` over an explicit
+module list), `Net.luau`, `GameConfig` (with `Data` settings),
+`Data/GameData.luau`, the `ScribeFusion` bridge, `UIController` (mounts
+`src/client/UI/*` pages, which compose components from
+`src/shared/UI/Components/`), an example Service and Controller in the plain-module
+shape, `Core/Health` and `Core/Lifecycle` each with its own spec, the headless
+runner, `LIBDOCS/`, and a build stamp in both boot scripts. Verified green on
+2026-12-15 (8 specs, including the five that pin the Init/Start ordering).
+
+**Rokit only.** Rokit reads `rokit.toml` first, so a stray `aftman.toml` is
+silently ignored - that is how selene and stylua went "missing" on a project
+whose Rojo-default `rokit.toml` listed only rojo and wally. The scaffolder
+deletes any `aftman.toml` it finds. Add a tool with `rokit add <owner/repo>`.
+
+**Lune 0.10+ require rule.** `require` resolves relative to the REQUIRING FILE
+and needs a `./`, `../` or `@` prefix. The runner (`lune/test.luau`) therefore
+requires `../tests/<x>.spec`, and specs require `../src/shared/Core/<X>`.
 
 ---
 
@@ -164,7 +284,7 @@ this and it is the reason the suite runs at all.
 A spec that restates the implementation is worth nothing. A spec that pins the
 boundary a designer argued about is worth the whole suite.
 
-More patterns, including the Knit service and controller shapes and the Net
+More patterns, including the Service and Controller shapes and the Net
 transport: `references/patterns.md`.
 
 ---
@@ -178,9 +298,13 @@ knowing these exist is most of the value:
 arguments at one and the untouched middle silently drops every packet - no error
 anywhere. Grep the arity across all three before believing a fix.
 
-**Two Rojo connections duplicate every new file.** Two plugin connections create
-each new ModuleScript twice, `Knit.AddControllers` then throws on the duplicate
-name, and every controller dies at once. One server, one connect.
+**Two Rojo/Roxo connections duplicate every new file.** Two plugin connections create
+each new ModuleScript twice - and because the boot requires modules **by name**
+(`script.Services.FlakService`), a doubled folder hands `require` two identical
+children of that name and it picks one. Your edit can be in the other one, and the
+symptom is "the edit did nothing", not "there is a duplicate file". One server,
+one connect. With Roxo, `roxo sessions` before starting a server, and
+`clientCount` must be 1.
 
 **ROJO OWNS ITS SUBTREE. A RUNTIME CHILD OF ONE IS DELETED ON THE NEXT CONNECT.**
 Anything that must survive a sync has to live in the SOURCE Rojo serves - not in
@@ -220,10 +344,17 @@ touches - and no static check sees it, because it is a runtime member lookup.
 you like to connect?" prompt blocked syncing for an entire session while
 everything looked connected. That is what the build stamp in the boot scripts is
 for: if that exact line is not in Output, Studio is not running your code and no
-edit you make can possibly matter.
+edit you make can possibly matter. Roxo auto-connect removes the prompt, and
+`roxo status --require-studio` reports a live subscription honestly, but the
+build stamp and `verify_sync.py` are still the proof.
 
-**A Knit method named the same as its cache field returns the function.** Silent,
-type-checks fine, and the value you get back is a function rather than data.
+**A field and a method sharing a name are one slot.** `service.Foo` and
+`service:Foo()` collide, so a caller asking for data gets a function. Silent,
+type-checks fine.
+
+**A `services` lookup for a module you never listed returns nil.** There is no
+folder scanning to save you: `services.Foo` is nil unless `Foo` is in the boot
+list, and the failure is a nil index three layers away.
 
 **A bare `pcall` hides the throw.** Always capture and warn the error, or the
 failure becomes invisible and you debug the wrong layer for an hour.
@@ -249,17 +380,21 @@ found" is a failure result.
 | `wait()`, `spawn()`, `delay()` | Deprecated scheduler, imprecise | `task.wait/spawn/delay/defer` |
 | A number hardcoded in a Service | Balance passes become code changes | `src/shared/Config/` |
 | Remote names as bare strings | Typos fail silently | Declared in `Net.luau` |
-| Knit auto-remotes for gameplay | Undebuggable when play mode is opaque | `Net.luau` |
+| Knit, or any DI/service framework | Archived 2024; costs types and intellisense for a locator you can write in 30 lines | Plain Module + `Lifecycle.run` |
 | Client-stored state | Exploitable by definition | Server |
 | `require` inside a loop | Repeated resolution | Cache the reference |
-| Deep `require` chains | Circular dependency hell | Knit's service locator |
+| Deep `require` chains between siblings | Circular dependency hell | Siblings handed in as `services.X` |
+| Calling another service in `Init` | It may not have run yet | `Start` |
 | Unbounded `RunService.Heartbeat` work | Frame cost scales with players | Budget it, or use tags |
 
 ---
 
 ## When Studio is finally involved
 
-`rojo serve`, then check the build stamp in Output. After that, the MCP is for
+Sync by `~/.claude/skills/create-roblox-game/references/sync.md`: `roxo serve` (or the `roxo` MCP's
+`roxo_serve_start`), `roxo wait --for studio`, and fall back to `rojo serve`
+plus a manual Connect, then an MCP patch, only when the rung above has failed.
+Then check the build stamp in Output. After that, the Studio MCP is for
 inspection only: `get_script_source` to confirm what Studio actually holds,
 `grep_scripts` to find call sites, `get_output_log` for errors.
 

@@ -19,7 +19,7 @@ This also matches the split in references/ui-recipes.md section 9: functional
 glyphs are a different asset class from content icons, and should be white and
 tintable so one asset serves every state. `--white` does that.
 
-THE OUTLINE IS A DILATION, NOT A STROKE. PIL's polygon outline joins badly at
+THE OUTLINE IS A ROUND (EUCLIDEAN) DILATION, NOT A STROKE. PIL's polygon outline joins badly at
 sharp corners - a five-pointed star grows spikes at every point. Rendering the
 silhouette as a mask and dilating it gives a uniform-width outline that follows
 any shape, which is also what makes these match the generated icons, whose outline
@@ -120,11 +120,156 @@ def arrow(d, S):
               fill=255)
 
 
+# --- game-menu glyphs (added 2026-11-08, Balloon Wars U3: a lobby button stack
+# and an achievements page needed a trophy, gear, eye, bag, shield, moon, burst,
+# medal and shark fin; all simple geometry, so drawn for the reason above).
+
+def _hole(d, box):
+    d.ellipse(box, fill=0)
+
+
+def trophy(d, S):
+    d.pieslice([S * 0.24, S * -0.06, S * 0.76, S * 0.62], 0, 180, fill=255)   # bowl
+    d.rectangle([S * 0.24, S * 0.12, S * 0.76, S * 0.28], fill=255)
+    for x0 in (0.10, 0.70):                                                   # handles
+        d.ellipse([S * x0, S * 0.14, S * (x0 + 0.20), S * 0.40], outline=255, width=int(S * 0.06))
+    d.rectangle([S * 0.45, S * 0.58, S * 0.55, S * 0.74], fill=255)           # stem
+    d.rounded_rectangle([S * 0.30, S * 0.72, S * 0.70, S * 0.86], radius=S * 0.03, fill=255)
+
+
+def gear(d, S):
+    cx = cy = S / 2
+    for i in range(4):                       # 8 square teeth
+        _bar(d, cx, cy, S * 0.66, S * 0.17, i * 45)   # caps add 0.085: stay inside
+    d.ellipse([S * 0.20, S * 0.20, S * 0.80, S * 0.80], fill=255)
+    _hole(d, [S * 0.37, S * 0.37, S * 0.63, S * 0.63])
+
+
+def eye(d, S):
+    # almond = the overlap of two big circles, then iris ring and pupil
+    a = Image.new("L", (S, S), 0)
+    b = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(a).ellipse([S * 0.06, S * 0.26, S * 0.94, S * 1.30], fill=255)
+    ImageDraw.Draw(b).ellipse([S * 0.06, S * -0.30, S * 0.94, S * 0.74], fill=255)
+    lens = np.minimum(np.asarray(a), np.asarray(b))
+    d.bitmap((0, 0), Image.fromarray(lens), fill=255)
+    _hole(d, [S * 0.33, S * 0.33, S * 0.67, S * 0.67])
+    d.ellipse([S * 0.42, S * 0.42, S * 0.58, S * 0.58], fill=255)
+
+
+def bag(d, S):
+    # a shopping bag: tapered body and one thin wide handle (a lock's shackle is
+    # thick and narrow; two side-by-side handles read as a letter M)
+    d.polygon([(S * 0.20, S * 0.36), (S * 0.80, S * 0.36), (S * 0.88, S * 0.88),
+               (S * 0.12, S * 0.88)], fill=255)
+    d.arc([S * 0.30, S * 0.12, S * 0.70, S * 0.56], 180, 360, fill=255, width=int(S * 0.05))
+
+
+def shield(d, S):
+    d.polygon([(S * 0.50, S * 0.08), (S * 0.84, S * 0.20), (S * 0.80, S * 0.52),
+               (S * 0.50, S * 0.92), (S * 0.20, S * 0.52), (S * 0.16, S * 0.20)], fill=255)
+
+
+def moon(d, S):
+    d.ellipse([S * 0.14, S * 0.14, S * 0.86, S * 0.86], fill=255)
+    d.ellipse([S * 0.36, S * 0.02, S * 1.02, S * 0.68], fill=0)
+
+
+def burst(d, S):
+    d.polygon(_star_points(S / 2, S / 2, S * 0.44, S * 0.26, points=9, rot=-90), fill=255)
+
+
+def medal(d, S):
+    d.polygon([(S * 0.26, S * 0.06), (S * 0.42, S * 0.06), (S * 0.56, S * 0.44),
+               (S * 0.40, S * 0.44)], fill=255)
+    d.polygon([(S * 0.58, S * 0.06), (S * 0.74, S * 0.06), (S * 0.60, S * 0.44),
+               (S * 0.44, S * 0.44)], fill=255)
+    d.ellipse([S * 0.24, S * 0.40, S * 0.76, S * 0.92], fill=255)
+    _hole(d, [S * 0.38, S * 0.54, S * 0.62, S * 0.78])
+    d.polygon(_star_points(S / 2, S * 0.66, S * 0.10, S * 0.045), fill=255)
+
+
+def fin(d, S):
+    d.polygon([(S * 0.20, S * 0.66), (S * 0.56, S * 0.10), (S * 0.62, S * 0.36),
+               (S * 0.80, S * 0.66)], fill=255)
+    pts = [(S * (0.06 + 0.88 * i / 24), S * (0.76 + 0.05 * math.sin(i / 24 * math.pi * 4)))
+           for i in range(25)]
+    d.line(pts, fill=255, width=int(S * 0.08), joint="curve")
+
+
+def arrow_left(d, S):
+    d.polygon([(S * 0.20, S * 0.50), (S * 0.62, S * 0.14), (S * 0.62, S * 0.86)], fill=255)
+
+
+def arrow_right(d, S):
+    d.polygon([(S * 0.80, S * 0.50), (S * 0.38, S * 0.14), (S * 0.38, S * 0.86)], fill=255)
+
+
+def person(d, S):
+    # head + shoulders (a profile / account glyph)
+    d.ellipse([S * 0.32, S * 0.08, S * 0.68, S * 0.44], fill=255)
+    d.pieslice([S * 0.14, S * 0.50, S * 0.86, S * 1.22], 180, 360, fill=255)
+    d.rectangle([S * 0.14, S * 0.84, S * 0.86, S * 0.86], fill=255)
+
+
+def calendar(d, S):
+    # a page with two binder rings and a 2x2 grid of BIG day holes (a white
+    # render's outline fills any hole narrower than twice the outline)
+    d.rounded_rectangle([S * 0.12, S * 0.18, S * 0.88, S * 0.88], radius=S * 0.08, fill=255)
+    for x in (0.32, 0.68):
+        d.rounded_rectangle([S * (x - 0.06), S * 0.06, S * (x + 0.06), S * 0.30],
+                            radius=S * 0.05, fill=255)
+    for r in range(2):
+        for c in range(2):
+            x0, y0 = 0.20 + c * 0.34, 0.40 + r * 0.25
+            d.rounded_rectangle([S * x0, S * y0, S * (x0 + 0.26), S * (y0 + 0.19)],
+                                radius=S * 0.03, fill=0)
+
+
+def cog(d, S):
+    # a settings cog with SQUARE teeth (gear()'s rounded bars read as a flower)
+    cx = cy = S / 2
+    for i in range(8):
+        a = math.radians(i * 45)
+        ux, uy = math.cos(a), math.sin(a)
+        px, py = -uy, ux
+        w, r0, r1 = S * 0.085, S * 0.20, S * 0.42
+        d.polygon([(cx + ux * r0 + px * w, cy + uy * r0 + py * w),
+                   (cx + ux * r1 + px * w * 0.8, cy + uy * r1 + py * w * 0.8),
+                   (cx + ux * r1 - px * w * 0.8, cy + uy * r1 - py * w * 0.8),
+                   (cx + ux * r0 - px * w, cy + uy * r0 - py * w)], fill=255)
+    d.ellipse([S * 0.18, S * 0.18, S * 0.82, S * 0.82], fill=255)
+    _hole(d, [S * 0.34, S * 0.34, S * 0.66, S * 0.66])
+
+
+def coin(d, S):
+    d.ellipse([S * 0.10, S * 0.10, S * 0.90, S * 0.90], fill=255)
+    d.ellipse([S * 0.22, S * 0.22, S * 0.78, S * 0.78], outline=0, width=int(S * 0.05))
+    d.rounded_rectangle([S * 0.44, S * 0.32, S * 0.56, S * 0.68], radius=S * 0.04, fill=0)
+
+
 GLYPHS = {
     "close": (close, "red"), "tick": (tick, "green"), "plus": (plus, "green"),
     "minus": (minus, "red"), "heart": (heart, "red"), "star": (star, "gold"),
     "lock": (lock, "gold"), "arrow": (arrow, "blue"),
+    "trophy": (trophy, "gold"), "gear": (gear, "grey"), "eye": (eye, "blue"),
+    "bag": (bag, "green"), "shield": (shield, "blue"), "moon": (moon, "purple"),
+    "burst": (burst, "red"), "medal": (medal, "gold"), "fin": (fin, "blue"),
+    "arrow_left": (arrow_left, "cream"),
+    "person": (person, "blue"), "calendar": (calendar, "purple"), "coin": (coin, "gold"), "cog": (cog, "grey"), "arrow_right": (arrow_right, "cream"),
 }
+
+
+def simple_sheet(paths, dest, bg=(46, 51, 92, 255)):
+    """A contact sheet with PIL only (icon_cutout's needs cv2, often absent)."""
+    imgs = [Image.open(p).convert("RGBA") for p in paths]
+    s = max(i.width for i in imgs)
+    cols = min(8, len(imgs))
+    rows = (len(imgs) + cols - 1) // cols
+    sheet = Image.new("RGBA", (cols * (s + 12) + 12, rows * (s + 12) + 12), bg)
+    for k, im in enumerate(imgs):
+        sheet.alpha_composite(im, (12 + (k % cols) * (s + 12), 12 + (k // cols) * (s + 12)))
+    sheet.save(dest)
 
 
 # ------------------------------------------------------------------ rendering
@@ -136,12 +281,26 @@ def render(fn, colour, size: int, white: bool, outline_frac: float = 0.055):
     mask = np.asarray(mask_img) > 127
     if not mask.any():
         raise ValueError("glyph drew nothing")
+    if mask[0].any() or mask[-1].any() or mask[:, 0].any() or mask[:, -1].any():
+        raise ValueError(f"{fn.__name__}: the SHAPE itself reaches the canvas edge")
 
     # Uniform outline by dilation. A stroke-based outline mitres badly at a star's
     # points; a dilation follows any silhouette at constant width.
     t = max(1, int(S * outline_frac))
-    grown = ndimage.binary_dilation(mask, ndimage.generate_binary_structure(2, 2),
-                                    iterations=t)
+    # ROOM FOR THE OUTLINE (2026-11-26). Shapes are drawn to fill the canvas and
+    # the outline grows OUTWARD by t, so it was cut off wherever a shape came
+    # within t of the edge: gear and fin lost their outline on the rim, burst and
+    # medal touched it. Pad by the outline plus a hair of air BEFORE dilating, and
+    # downscale the padded square, so no glyph can clip and all keep one scale.
+    P = t + max(1, int(S * 0.02))
+    mask = np.pad(mask, P)
+    S = mask.shape[0]
+    # ROUND, NOT OCTAGONAL (2026-11-26). Iterating a 3x3 binary dilation grows
+    # by the CHESSBOARD distance, so every outline came out octagonal: star and
+    # heart points blunted into flat facets, round shapes ringed by an octagon -
+    # the "cut out with scissors" look a user flagged. The Euclidean distance
+    # gives a true constant-width, round-cornered outline, like a hand-drawn one.
+    grown = ndimage.distance_transform_edt(~mask) <= t
 
     rgb = np.zeros((S, S, 3), np.uint8)
     fill = (255, 255, 255) if white else PALETTE[colour]
@@ -186,8 +345,11 @@ def main() -> int:
         print(f"  {name:<8} {colour:<7} coverage={float((a > 127).mean()):.3f}")
 
     if args.sheet and made:
-        from icon_cutout import contact_sheet
-        contact_sheet(made, Path(args.sheet))
+        try:
+            from icon_cutout import contact_sheet
+            contact_sheet(made, Path(args.sheet))
+        except ImportError:          # icon_cutout needs cv2
+            simple_sheet(made, Path(args.sheet))
         print(f"[sheet] {args.sheet}")
     print(f"\n{len(made)} glyphs -> {out}")
     return 0

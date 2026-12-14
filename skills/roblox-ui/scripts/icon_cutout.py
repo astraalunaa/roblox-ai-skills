@@ -56,6 +56,18 @@ ENCLOSED_TOL_SCALE = 1.9
 # Only clear an enclosed region if it is genuinely grey. This is what stops the
 # pass from punching a hole through a blue gem or a red apple.
 GREY_SAT = 0.22
+# An enclosed grey region counts as a HOLE (cleared) only when at least this
+# share of the pixels just outside it are outline-dark (luma below OUTLINE_LUMA).
+HOLE_OUTLINE_FRAC = 0.6
+# A backdrop at least this saturated is a KEY colour (magenta): enclosed
+# regions of that colour are cleared without the grey/outline guesswork.
+KEYED_SAT = 0.5
+ENCLOSED_TIGHT = 14
+# Hue distance (degrees) from a KEY backdrop at which a saturated pixel is
+# backdrop or its shadow. Green screen is the reliable key: FLUX drew "flat
+# magenta" as pale pink with pink shadow blobs (measured), "green screen" it knows.
+KEY_HUE_TOL = 28
+OUTLINE_LUMA = 90
 # How far outside the main object a fragment can sit and still be considered part
 # of the same icon. 0.15 of the object's own size keeps a cloud with its raindrops
 # and still excludes the next cell of a 3x3 sticker grid.
@@ -134,14 +146,61 @@ def cut_out(rgb: np.ndarray, tol: float, min_hole_frac: float, salvage: bool = T
     mx = rgb.max(axis=2).astype(np.float32)
     mn = rgb.min(axis=2).astype(np.float32)
     sat = (mx - mn) / np.maximum(mx, 1.0)
-    candidate = (dist < tol * ENCLOSED_TOL_SCALE) & (sat < GREY_SAT) & ~bg
+    # KEYED BACKDROP (2026-11-27, Last One Standing). On a white or grey
+    # backdrop an enclosed white region is ambiguous: a calendar's paper and
+    # the backdrop seen through a gear were both exactly (255,255,255), so no
+    # rule can tell them apart. Generate on a SATURATED backdrop the art never
+    # uses (flat magenta, see references/icons.example.json) and an enclosed
+    # hole is simply "the backdrop colour again" - whites, glints and paper
+    # are never near it. This is a flood fill plus a colour match on ENCLOSED
+    # regions only, not a chroma key over the whole image, so the red/magenta
+    # Cr-axis trap above does not apply to the open artwork.
+    bg_sat = float((bg_colour.max() - bg_colour.min()) / max(bg_colour.max(), 1.0))
+    keyed = bg_sat >= KEYED_SAT
+    if keyed:
+        candidate = (dist < tol * ENCLOSED_TOL_SCALE) & ~bg
+    else:
+        # Tight: only the backdrop colour itself counts as a hole. A white
+        # page on a pale pink backdrop is ~30 away and must survive.
+        candidate = (dist < ENCLOSED_TIGHT) & (sat < GREY_SAT) & ~bg
+
+    if keyed:
+        # The model also paints SHADOWS in a darker shade of the key colour,
+        # with hard edges the border growth stops at. On a key backdrop the
+        # whole set is chosen to avoid that hue, so every saturated pixel of
+        # the key hue is backdrop, wherever it is.
+        hsv = cv2.cvtColor(np.ascontiguousarray(rgb), cv2.COLOR_RGB2HSV).astype(np.float32)
+        bg_h = float(cv2.cvtColor(np.uint8([[bg_colour]]), cv2.COLOR_RGB2HSV)[0, 0, 0])
+        dh = np.abs(hsv[:, :, 0] - bg_h)
+        dh = np.minimum(dh, 180 - dh) * 2          # OpenCV hue is 0..180
+        bg |= (dh < KEY_HUE_TOL) & (hsv[:, :, 1] > 90) & (hsv[:, :, 2] > 40)
 
     lab, n = ndimage.label(candidate)
     min_hole = min_hole_frac * h * w
     holes = 0
+    # A HOLE IS FRAMED BY THE OUTLINE; A HIGHLIGHT IS FRAMED BY PAINT (2026-11-27,
+    # Last One Standing). Colour alone cannot tell the backdrop seen through a
+    # gear's centre from a white glint on a gold coin: both are bright and grey.
+    # Clearing every enclosed grey erased the shine, the eye-whites and the
+    # paper of every icon in a set, leaving see-through blotches. In this style
+    # every real opening is ringed by the thick dark outline, while a highlight
+    # sits against coloured fill - so a region is cleared only when most of the
+    # ring just outside it is dark.
+    luma = rgb.astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
+    ring_px = max(2, int(round(min(h, w) / 256)))
     for i in range(1, n + 1):
         region = lab == i
-        if region.sum() >= min_hole:
+        if region.sum() < min_hole:
+            continue
+        if keyed:
+            bg |= region          # the backdrop colour again: a real opening
+            holes += 1
+            continue
+        ring = ndimage.binary_dilation(region, iterations=ring_px) & ~region & ~bg
+        if not ring.any():
+            continue
+        dark = float((luma[ring] < OUTLINE_LUMA).mean())
+        if dark >= HOLE_OUTLINE_FRAC:
             bg |= region
             holes += 1
 
@@ -187,6 +246,7 @@ def cut_out(rgb: np.ndarray, tol: float, min_hole_frac: float, salvage: bool = T
         "bg_fraction": round(float(bg.mean()), 3),
         "extra_objects": extra,
         "holes_kept": holes,
+        "keyed": keyed,
         "salvaged": salvaged,
     }
     return fg, report
@@ -211,6 +271,33 @@ def _cluster(flab, seed, n):
         if not (bx1 < gx0 or bx0 > gx1 or by1 < gy0 or by0 > gy1):
             keep.append(i)
     return keep
+
+
+def defringe(rgb: np.ndarray, fg: np.ndarray, bg_colour: np.ndarray,
+             band: int = 3) -> tuple[np.ndarray, np.ndarray]:
+    """Soft, spill-free edges: (rgb, alpha 0..1).
+
+    A binary cut keeps the anti-aliased rim pixels, each a blend of the art's
+    outline and the backdrop, so every icon wore a ring of backdrop-coloured
+    dots (white dots on a white backdrop, measured 2026-11-27). Within `band`
+    px of the cut, UNMIX instead: the pixel's colour is replaced by the nearest
+    solid interior colour, and its alpha is how far it sits from the backdrop
+    relative to that interior colour. No backdrop colour survives at the edge.
+    """
+    core = ndimage.binary_erosion(fg, iterations=band)
+    if not core.any():
+        return rgb, fg.astype(np.float32)
+    _, idx = ndimage.distance_transform_edt(~core, return_indices=True)
+    inner = rgb[idx[0], idx[1]].astype(np.float32)
+    px = rgb.astype(np.float32)
+    bgc = bg_colour.astype(np.float32)
+    num = np.linalg.norm(px - bgc, axis=2)
+    den = np.maximum(np.linalg.norm(inner - bgc, axis=2), 1.0)
+    alpha = np.clip(num / den, 0.0, 1.0)
+    edge = fg & ~core
+    out_rgb = np.where(edge[:, :, None], inner, px).astype(np.uint8)
+    out_a = np.where(core, 1.0, np.where(edge, alpha, 0.0)).astype(np.float32)
+    return out_rgb, out_a
 
 
 def bleed_colour(rgb: np.ndarray, fg: np.ndarray) -> np.ndarray:
@@ -261,11 +348,29 @@ def square_trim(fg: np.ndarray, margin: float) -> tuple[slice, slice, bool]:
 
 def process(path: Path, out_dir: Path, size: int, tol: float, margin: float,
             salvage: bool = True) -> dict:
-    im = Image.open(path).convert("RGB")
-    rgb = np.asarray(im)
-    fg, report = cut_out(rgb, tol, min_hole_frac=0.0008, salvage=salvage)
-
-    rgb_bled = bleed_colour(rgb, fg)
+    src = Image.open(path)
+    rgba_src = np.asarray(src.convert("RGBA"))
+    # ALREADY TRANSPARENT (2026-11-27): an image that arrives with real alpha
+    # (a ChatGPT export is usually transparent) is NOT cut. Converting it to RGB
+    # filled the transparent area with BLACK, the cut then took the black for
+    # the backdrop and stripped the dark navy outline off every icon. Its own
+    # alpha is the truth; only trim, centre and resize.
+    if (rgba_src[:, :, 3] < 10).mean() > 0.05:
+        rgb = np.ascontiguousarray(rgba_src[:, :, :3])
+        alpha = rgba_src[:, :, 3].astype(np.float32) / 255.0
+        fg = alpha > 0.5
+        flab, fn = ndimage.label(fg)
+        areas = [int((flab == i).sum()) for i in range(1, fn + 1)]
+        big = max(areas) if areas else 0
+        report = {"bg_colour": None, "bg_fraction": round(float((alpha < 0.04).mean()), 3),
+                  "extra_objects": sum(1 for a in areas if a >= 0.15 * big) - 1 if big else 0,
+                  "holes_kept": 0, "salvaged": False, "keyed": False, "source_alpha": True}
+        rgb_bled = bleed_colour(rgb, alpha > 0.04)
+    else:
+        rgb = np.asarray(src.convert("RGB"))
+        fg, report = cut_out(rgb, tol, min_hole_frac=0.0008, salvage=salvage)
+        rgb_clean, alpha = defringe(rgb, fg, np.array(report["bg_colour"], np.float32))
+        rgb_bled = bleed_colour(rgb_clean, fg)
     ys, xs, touches = square_trim(fg, margin)
     report["touches_border"] = touches
 
@@ -275,10 +380,11 @@ def process(path: Path, out_dir: Path, size: int, tol: float, margin: float,
     if pad:
         rgb_bled = np.pad(rgb_bled, ((pad, pad), (pad, pad), (0, 0)), mode="edge")
         fg = np.pad(fg, ((pad, pad), (pad, pad)))
+        alpha = np.pad(alpha, ((pad, pad), (pad, pad)))
         ys = slice(ys.start + pad, ys.stop + pad)
         xs = slice(xs.start + pad, xs.stop + pad)
 
-    rgba = np.dstack([rgb_bled[ys, xs], (fg[ys, xs] * 255).astype(np.uint8)])
+    rgba = np.dstack([rgb_bled[ys, xs], np.round(alpha[ys, xs] * 255).astype(np.uint8)])
     icon = Image.fromarray(rgba, "RGBA").resize((size, size), Image.LANCZOS)
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -311,8 +417,13 @@ def verdict(r: dict) -> str:
     # cutout actually ate something.
     if r["coverage"] < 0.03:
         return "REJECT almost nothing left"
+    # The generator framed the subject against the image edge, so its outline
+    # is MISSING on that side in the source - no trim can restore it, and a
+    # warning got these shipped with a chopped outline (user report,
+    # 2026-11-26). Reroll it; the prompt head already asks for a centred,
+    # whole object, and a reroll is a real reroll (no seed on this endpoint).
     if r["touches_border"]:
-        return "WARN generated cropped"
+        return "REJECT cut off by the generator's frame - reroll"
     if not 0.15 < r["coverage"] < 0.85:
         return "WARN odd coverage"
     return "ok"

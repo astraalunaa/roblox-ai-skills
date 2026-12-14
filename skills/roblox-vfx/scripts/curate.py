@@ -90,6 +90,11 @@ def main() -> int:
                 em = {"mode": "burst", "count": max(1, min(30, round(rate * 0.25))),
                       "converted_from_rate": rate}
                 L["emit"] = em
+            # 2026-11-07: a converted layer kept its Rate, so verify_vfx.py failed
+            # every @burst pick ("will stream forever") even though VFXKit zeroes
+            # it at build. The recipe file must say what ships: Rate 0.
+            if as_burst and em.get("mode") == "burst" and L.get("class") == "ParticleEmitter":
+                L["props"]["Rate"] = 0
             if as_loop and L.get("class") == "ParticleEmitter" and em.get("mode") == "burst":
                 life = L["props"].get("Lifetime", {}).get("NumberRange", [1, 1])
                 mean = max(0.1, (float(life[0]) + float(life[1])) / 2)

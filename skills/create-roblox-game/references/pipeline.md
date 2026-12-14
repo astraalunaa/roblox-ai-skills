@@ -17,8 +17,9 @@ the report names which.
 
 **Trap:** the things no script can check are printed at the bottom - one
 MCP server only, and a universe minted by hand if this run publishes. Paths and
-tool locations that preflight cannot find belong in `LOCAL.md`. Two connected MCP servers is a known deadlock; two Rojo
-connections duplicates every new file and kills every Knit controller.
+tool locations that preflight cannot find belong in `LOCAL.md`. Two connected Studio MCP servers is a known deadlock (the `roxo` MCP does
+not count, because it never talks to Studio); two Rojo/Roxo connections
+duplicates every new file and makes `require` silently pick one of two copies.
 
 ---
 
@@ -58,7 +59,7 @@ spec. Plausible is worse than broken, because it looks finished.
 Reads `systems` and `config` from the contract.
 
 ```bash
-cd <game> && aftman install && wally install
+cd <game> && rokit install && wally install
 python ~/.claude/skills/roblox-code/scripts/check.py
 ```
 
@@ -124,12 +125,21 @@ render.
 Reads `design/ui.json`.
 
 ```bash
-python scripts/ui_build.py <spec>.json --out mockups --icons icons
+python scripts/detect_ui_framework.py --project <game>      # ui_dir + require_path
+python scripts/ui_build.py <spec>.json --out mockups --icons icons --target fusion \
+    --require-path ReplicatedStorage.Packages.Fusion
+cp mockups/fusion/Components/*.luau <game>/src/shared/UI/Components/
+cp mockups/fusion/*.luau <game>/src/client/UI/
 python scripts/gen_icons_cf.py --manifest <icons>.json --out <project>/icons
 ```
 
-**Done when** the PNG mockup and the `.model.json` come from the same resolved
-tree, and the mockup has been looked at.
+UI ships as **Fusion 0.3 pages** mounted by the scaffold's `UIController`;
+controllers expose Fusion `State` (Scribe values via `Vendor/ScribeFusion`).
+
+**Done when** the PNG mockup and the Fusion pages come from the same resolved
+tree, the mockup has been looked at, `rojo build` passes, and
+`verify_framework_bindings.py` has listed every prop (it stays red until stage
+9b binds them in `UIController.buildProps()`; `verify_wired.py` enforces that).
 
 **Trap:** `ClipsDescendants` does not clip rotated frames.
 
@@ -202,15 +212,18 @@ in Studio is the only thing allowed to gate.
 
 **One thread. This is the law, not a preference.**
 
-`rojo serve`, connect exactly one Rojo session, then place the map, insert the
-meshes, install the sound bank, build the UI.
+Sync by `references/sync.md`: Roxo auto-connect first, the Rojo plugin's
+manual Connect if that fails, an MCP patch last. Exactly one session, proven
+by `verify_sync.py`. Then place the map, insert the meshes, install the sound
+bank, build the UI.
 
 **Done when** the build stamp is in Output, no duplicate ModuleScripts exist, and
 every asset is where the contract says.
 
 **Traps:** an established TCP connection is not a synced session - an unaccepted
 connect prompt once blocked syncing for a whole session while everything looked
-fine. `execute_luau` caches `require`, so verify through `.Source`. It also drops
+fine. Roxo's `studioConnected` closes most of that gap but is still not the
+proof; `verify_sync.py` is. `execute_luau` caches `require`, so verify through `.Source`. It also drops
 all output if the script yields.
 
 ---

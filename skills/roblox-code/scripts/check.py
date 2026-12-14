@@ -93,7 +93,7 @@ def main() -> int:
             code, out = run(["selene", "src"], root)
             results.append(report("selene          (lint)", code, out, a.verbose))
         else:
-            print(f"  {DIM}skip  selene not on PATH (aftman install){RESET}")
+            print(f"  {DIM}skip  selene not on PATH (rokit install){RESET}")
 
         if shutil.which("stylua"):
             targets = ["src"] + (["lune"] if (root / "lune").is_dir() else [])
@@ -104,7 +104,7 @@ def main() -> int:
             if code != 0 and not a.fix:
                 print(f"        {DIM}re-run with --fix to apply{RESET}")
         else:
-            print(f"  {DIM}skip  stylua not on PATH (aftman install){RESET}")
+            print(f"  {DIM}skip  stylua not on PATH (rokit install){RESET}")
 
     failed = results.count(False)
     print()

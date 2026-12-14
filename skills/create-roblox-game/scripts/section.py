@@ -48,7 +48,7 @@ RUN_LOG = SKILLS / "roblox-build-orchestrator" / "scripts" / "run_log.py"
 CODE_CHECK = SKILLS / "roblox-code" / "scripts" / "check.py"
 
 sys.path.insert(0, str(HERE))
-from validate import ARTIFACTS  # noqa: E402  one definition of "a stage's artifact"
+from validate import ARTIFACTS, stage_artifacts  # noqa: E402,F401  one definition of "a stage's artifact"
 
 # The six sections, mapped onto this skill's pipeline stages. The map blockout
 # goes with code because the loop is PLAYED before art, the full map goes with
@@ -560,7 +560,7 @@ def cmd_close(a) -> int:
             continue
         if cfg.get("status") != "done":
             problems.append(f"stage {name} is '{cfg.get('status')}', this section owns it and it must be 'done'")
-        wanted = ARTIFACTS.get(name, [])
+        wanted = stage_artifacts(name, cfg)
         if wanted and not any((root / w).exists() for w in wanted):
             problems.append(f"stage {name} has none of its artifacts on disk ({', '.join(wanted)})")
 

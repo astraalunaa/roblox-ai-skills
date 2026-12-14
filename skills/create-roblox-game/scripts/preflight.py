@@ -22,6 +22,7 @@ import argparse
 import json
 import os
 import shutil
+import sys
 import subprocess
 import urllib.error
 import urllib.request
@@ -56,10 +57,12 @@ def check_cmd(name: str, args: list[str]) -> tuple[bool, str]:
         return False, str(exc)[:60]
     out = ((p.stdout or "") + (p.stderr or "")).strip().splitlines()
     line = out[0] if out else ""
-    # Aftman shims exit non-zero outside a project that lists the tool. That is
-    # not a missing tool, it is a tool that needs a project, so say so exactly.
-    if "Aftman error" in line or "no aftman.toml" in line:
-        return True, "installed (aftman-managed: run inside a project)"
+    # Rokit shims exit non-zero when the project's rokit.toml does not list the
+    # tool. The binary exists; the PROJECT is missing a pin. Say exactly that,
+    # because "not installed" sends you to reinstall something that is there.
+    # (Rokit reads rokit.toml first, so pins left in an aftman.toml are ignored.)
+    if "Failed to find tool" in line or "in any project manifest" in line:
+        return False, "rokit: not pinned in this project's rokit.toml (rokit add)"
     if p.returncode != 0:
         return False, line[:60] or f"exit {p.returncode}"
     return True, line[:60]
@@ -159,10 +162,16 @@ def main() -> int:
         ok = (SKILLS / name / "SKILL.md").exists()
         rows.append(("skills", name, ok, required, unblocks if ok else f"MISSING - blocks {unblocks}"))
 
-    ok, detail = check_cmd("python", ["--version"])
+    # macOS ships python3 and no bare `python`; the skills only need A python
+    # with the venv packages, which is whatever is running this script.
+    ok, detail = check_cmd(sys.executable, ["--version"]) if sys.executable else (False, "no interpreter")
     rows.append(("tools", "python", ok, True, detail))
     ok, detail = check_cmd("rojo", ["--version"])
     rows.append(("tools", "rojo", ok, True, detail))
+    # Roxo: optional. Without it the sync falls back to a manual Rojo Connect
+    # (references/sync.md rung 2), which needs a human click.
+    ok, detail = check_cmd("roxo", ["--version"])
+    rows.append(("tools", "roxo", ok, False, detail if ok else "missing - sync falls back to manual Rojo Connect"))
     for tool in ("wally", "selene", "stylua", "lune"):
         ok, detail = check_cmd(tool, ["--version"])
         rows.append(("tools", tool, ok, True, detail))

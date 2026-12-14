@@ -28,9 +28,10 @@ This failure has already happened twice in practice, from two different causes:
   commands produced a timeout deadlock that only cleared by killing all of them and
   respawning exactly one. Hence the rule of exactly one MCP server connected.
 - **Rojo double-connection duplicates.** Two plugin connections doubled every new
-  file, which produced duplicate ModuleScripts, which made `Knit.AddControllers`
-  throw, which killed every controller and made the guns vanish. The visible
-  symptom was three layers away from the cause.
+  file, which produced duplicate ModuleScripts under one name, so `require` ran
+  one copy while every edit went to the other. The visible symptom was three
+  layers away from the cause, and the framework that used to throw on the
+  duplicate is gone - nothing throws now.
 
 Both were single-agent bugs caused purely by *two connections*. Adding a second
 agent that writes is the same fault with an extra source of nondeterminism on top.

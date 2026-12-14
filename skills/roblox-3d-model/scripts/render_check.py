@@ -108,7 +108,13 @@ def main():
         s.display.shading.light = "STUDIO"
         s.display.shading.color_type = "TEXTURE"
     else:
-        s.render.engine = "BLENDER_EEVEE_NEXT"
+        # BLENDER_EEVEE_NEXT exists only from Blender 4.2; 4.1 and earlier call it
+        # BLENDER_EEVEE. Hard-coding NEXT crashed every render on 4.1.1 with a
+        # TypeError (Balloon Wars mesh stage, 2026-11-07).
+        try:
+            s.render.engine = "BLENDER_EEVEE_NEXT"
+        except TypeError:
+            s.render.engine = "BLENDER_EEVEE"
         try:
             s.eevee.taa_render_samples = max(8, a.samples // 4)
         except AttributeError:

@@ -303,7 +303,14 @@ if a.no_render:
 
 # ---- render: plain clay, floor at y=0, orthographic, framed on the whole clip ----
 sc = bpy.context.scene
-sc.render.engine = "BLENDER_EEVEE_NEXT"
+# Blender 4.2-4.x calls EEVEE "BLENDER_EEVEE_NEXT"; 5.x renamed it back to "BLENDER_EEVEE"
+# (2026-11-22: setting the old name raised TypeError on 5.3 and killed the render).
+for _engine in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"):
+    try:
+        sc.render.engine = _engine
+        break
+    except TypeError:
+        continue
 sc.render.resolution_x = sc.render.resolution_y = a.size
 sc.view_settings.view_transform = "Standard"
 world = bpy.data.worlds.new("W")

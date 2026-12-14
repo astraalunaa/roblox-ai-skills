@@ -1,420 +1,224 @@
 ---
 name: roblox-ui
-description: Build Roblox game UI headlessly - HUD overlays, shops, inventories, quest lists, settings - from a JSON spec, and generate the icon set that goes in it. Emits a PNG mockup, a Rojo .model.json and a Luau builder from ONE resolved tree, so the preview cannot drift from what ships. Use whenever the user wants a Roblox GUI, menu, shop UI, HUD, inventory screen or UI mockup made rather than clicked together in Studio, wants game icons generated, wants a UI built from a theme file, or asks why their UI looks flat, breaks on mobile, or renders differently in Studio than in the design.
+description: Build Roblox game UI headlessly - HUD overlays, shops, inventories, quest lists, settings - from a JSON spec, and generate the icon set that goes in it. Emits PNG previews (reference + per-device), Fusion 0.3 page components (the default for every Rojo project) and a Luau preview builder from ONE resolved tree, so the preview cannot drift from what ships; a plain .model.json only on request. Use whenever the user wants a Roblox GUI, menu, shop UI, HUD, inventory screen or UI mockup made rather than clicked together in Studio, wants game icons generated, wants a UI built from a theme file, or asks why their UI looks flat, breaks on mobile, or renders differently in Studio than in the design.
 ---
 
-# Roblox UI, headless
+# Roblox UI
 
-> **KAGGLE IS OFF (2026-10-19). Do not use it for any stage.** Its terms only allow
-> personal, non-commercial, ML/data-science use, and running these skills' GPU
-> stages there got the author's account banned for "resource abuse". Never make a
-> second Kaggle account either. See the notice at the top of `roblox-3d-model`
-> for the routes to use instead.
+Paths and tool locations live in `LOCAL.md` (missing: run `roblox-skills-setup`,
+or copy `LOCAL.template.md`). Run every script with the Python from `LOCAL.md`.
 
-> **First time on this machine?** Read `LOCAL.md` in this folder. If it does not exist, run the
-> `roblox-skills-setup` skill (or copy `LOCAL.template.md` to `LOCAL.md` and fill it in).
-> `LOCAL.md` holds your paths and tool locations; it is yours and is never shared.
+One JSON spec resolves to one tree. Everything is rendered from that tree:
 
-## Quick start: your first HUD in one minute
-
-`examples/coin_hud.json` is a complete, passing spec (a coin counter, top-left).
-Copy it next to your game, change it, and build:
-
-```bash
-python scripts/ui_build.py examples/coin_hud.json --out build    # PNG + .model.json + Luau
-python scripts/verify_ui.py examples/coin_hud.json               # layout, text fit, touch sizes
-```
-
-- `"theme": "default"` uses `references/theme.json`. To restyle, copy that file
-  next to your spec, edit it, and set `"theme": "mytheme.json"` (see Themes below).
-- A label your code fills in at runtime ships as `"<unbound>"` and lists its
-  longest real values in `"samples"`, which is what the text-fit check measures.
-- Icons need an icons folder passed with `--icons`; leave them out until you have one.
-
-Two halves that meet in the middle: **procedural structure** (about 80% of what
-reads as modern Roblox UI needs no image at all) and a **generated icon set** for
-the part that does.
-
-Design numbers live in `references/ui-recipes.md`, measured from Roblox staff
-posts and four community guides. Read it before inventing a value.
-
----
-
-## The one idea this skill is built on
-
-**A mockup drawn in a design tool is a picture of a UI, and it drifts.** So there
-is no design tool here. One JSON spec resolves to one tree, and that tree emits:
-
-| Output | What it is for |
+| Output | Use |
 |---|---|
-| `Page.png` | The fast local probe. Sub-second, no Studio, no plugin. |
-| `Page.model.json` | The deliverable. Drops into a Rojo project. |
-| `Page.lua` | The transport. Paste into `execute_luau`, no Rojo session needed. |
-
-The PNG cannot disagree with the `.model.json` about a size, a colour or a
-layout, because neither is authored: both are rendered from the same resolved
-tree. The Studio screenshot stays ground truth for what the renderer
-approximates (font metrics, gradient banding).
-
-This is the UI stage's version of the 2D concept gate in `roblox-3d-model`: put
-the checkpoint where judging is cheap and reliable. UI is the only stage that is
-natively 2D, so what you screenshot is what ships.
-
----
-
-## A PLACEHOLDER MUST BE A STRING THE LIVE CODE CAN NEVER PRODUCE
-
-**Never use `--`, `0`, `...`, `—` or an empty string as a dynamic label's
-placeholder. Use a sentinel like `<unbound>`.** And then gate on it: every label
-carrying the sentinel must be named by some controller, or the build fails.
-
-Measured in a real build. A shipped HUD had four labels - an ammo counter and three
-rows of a freezing panel - that **no line of code anywhere could write**. The
-ammo count lived in a server-side table that was never broadcast; the freezing
-rows were fed from a roster that did not carry a frozen flag. They rendered `--`
-for entire runs, in front of the user, while sheep actually froze to death.
-
-Nothing caught it, and the reason is the interesting part:
-
-- `verify_ui.py` passed, because it checks **layout** - nothing touching, nothing
-  off-centre, no box round a button. A dead label is laid out perfectly.
-- The PNG mockup agreed with the game, because **both are drawn from the same
-  tree**. That agreement is this skill's core strength and it is exactly why it
-  cannot see this class of bug.
-- `--` **reads as a plausible empty value.** It looks like "no ammo yet", not
-  like "this label is wired to nothing". A sentinel that no formatter could ever
-  emit turns a silent defect into an obvious one on the first screenshot.
-
-The gate is about twenty lines: walk the built `.model.json`, collect every named
-node whose `Text` is the sentinel, and require the name to appear in the client
-source. Two shapes count as a reference - the literal (`"AmmoCount"`) and an
-**assembled** one (`` `BankRow{i}` .. "Name" ``), so split the name on digit runs
-and require each segment; a name with no digits must appear literally. Getting
-that wrong matters: a first version understood only the literal form and reported
-ten *working* labels as dead. **A gate that cries wolf gets switched off, which
-is worse than not having one** - so when a new check disagrees with something you
-have seen working in game, the check is wrong until proven otherwise.
-
-Then prove the gate fails. Rename one binding, watch it go red, put it back. A
-check that cannot fail is not a check.
-
-## Read this first: seven things that will bite
-
-**1. CLIP takes 77 tokens and truncates the rest SILENTLY.** The first icon batch
-sent 161. Every isolation clause - "single object", "plain grey background", "no
-text" - was cut before the model saw it, and four prompts came back as scenes and
-pattern wallpaper. One warning line in a log was the only sign. `kaggle_run.py` (in `roblox-3d-model`)
-now refuses to push an over-budget prompt, and the framing that decides usability
-goes in the prompt HEAD, ahead of the subject.
-
-**2. The Kaggle client RETURNS errors, it does not raise them.**
-`dataset_create_new` on an existing dataset returns `status="error"` and the old
-code caught only exceptions, so the fallback to `dataset_create_version` never
-ran and the dataset sat on version 1 forever. Every reroll silently regenerated
-the FIRST batch's prompts, on time, looking plausible. Prompts now carry a
-`batch_id`, the kernel echoes it, and `fetch` refuses a mismatch.
-
-**3. `ClipsDescendants` does not clip ROTATED descendants.** The angled chevron
-header in every second Roblox UI reference is this trap. It lints clean, exits 0,
-and throws diagonal bands across the viewport. Use a `UIGradient` hard
-transparency step instead. Construction: draw the
-angle as a gradient on the unrotated element, never as a rotated child inside a
-clipping parent.
-
-**4. Do not chroma key a generated icon.** Keyers compare Cb/Cr and magenta
-shares the Cr axis with red, so a magenta key eats the reds and pinks that fill
-an icon set. Generate on flat grey and flood fill from the border instead: this
-style has a thick opaque outline, so the fill stops dead at the artwork.
-`icon_cutout.py` does it.
-
-**5. A dark stroke of 4 is a HEADING value.** Applied to 24px brown body text on
-a cream panel it reads as mud. `textStroke` is explicit per label, and 0 is the
-right answer for small dark text.
-
-**6. THE PNG AND THE .model.json CAN AGREE ON EVERY VALUE AND STILL DISAGREE ON
-ARRANGEMENT.** This is the one real limit of the "same tree" guarantee, and every
-instance of it was found by a Studio render, never by the preview:
-
-- Shadow and Face as SIBLINGS meant a `UIListLayout` gave each shadow its own
-  cell - four tabs rendered as eight. Each element is now wrapped so the wrapper
-  is the single layout item.
-- The decorative `Highlight` frame inside a laid-out face claimed a slot and
-  shoved price text out of its button. `UICorner`/`UIGradient`/`UIStroke` are not
-  `GuiObject`s so layouts ignore them; only a Frame is caught.
-- No `LayoutOrder` meant a grid came back in arbitrary order.
-- `TextScaled` fills the whole label box while the renderer uses
-  `height * textScale`, so Studio text ran large until a `UITextSizeConstraint`
-  capped it.
-
-- `TextScaled` **does not overflow, it SHRINKS** - without limit. So the symptom
-  of text that does not fit is never text outside a frame, it is text that has
-  quietly become unreadable. The renderer now shrinks to fit exactly as Roblox
-  does, and `verify_ui`'s `text_fit` check measures how far each label had to
-  shrink and fails below 55% of its designed size or 11pt on the worst device.
-  It caught three on the first run, all descriptive text sized for a monitor.
-
-**Render one page in Studio before trusting a set of them.**
-
-**7. Never replace a directory inside a cloud-synced folder.**
-`mv` plus `cp -r` made the sync client write conflict copies named
-`<file>-<machine name>.png` holding the NEW images while the OLD files kept the
-canonical names. 37 icons updated, 4
-silently did not, and it surfaced only as two stale icons in a screenshot. Copy
-file by file.
-
----
+| `Page.png` | The page at the 1280x720 design reference. Sign-off image. |
+| `Page.<device>.png` | The page as the runtime places it on `phone` (844x390), `phone-small` (667x375), `tablet`, `desktop`, plus any `--device WxH`. Compare Studio against the file for its viewport. |
+| `Page.<Scroll>.unrolled.png` | A scroll body's full content (the page PNG shows only the fold). |
+| `fusion/Page.luau`, `fusion/Components/*.luau` | The deliverable: a Fusion 0.3 page that composes reusable components, one file per component name; what differs between instances becomes props (`references/fusion.md`). |
+| `Page.lua` | Instance builder for an edit-mode look in Studio (`studio_preview.py`). |
+| `Page.model.json` | Only with `--model`, for plain-instance Rojo UI (`references/rojo-and-legacy.md`). |
 
 ## Workflow
 
-### 1. Icons
+1. **Detect where UI goes.** `python scripts/detect_ui_framework.py --project <game>`
+   returns `ui_dir`, `components_dir` and the Fusion `wally.toml` line if missing.
+   Fusion unless the project already uses React or Vide. Read
+   `references/fusion.md` before wiring a page or writing Fusion by hand.
+2. **Write a spec generator**, a Python script that builds pages from
+   `scripts/ui_kit.py` (see "The kit"). Never hand-edit JSON for a whole page set.
+   `examples/coin_hud.json` is a minimal complete spec.
+3. **Build:**
+   ```bash
+   python scripts/ui_build.py page.json --out build --icons icons --target fusion \
+       --require-path ReplicatedStorage.Packages.Fusion [--icon-map icons.json] [--device 749x381]
+   ```
+   PNGs and `Page.lua` are always built; `--target` adds the framework page.
+   Without `--icon-map` the emitted images are empty (blank buttons in Studio).
+4. **Verify until 0 fails**, fixing against the text, not the PNG:
+   `python scripts/verify_ui.py page.json --icons icons`. Then look once at
+   `Page.png`, the phone PNG and any unrolled scroll.
+5. **Install** (into a `roblox-code` scaffold):
+   ```bash
+   cp build/fusion/Components/*.luau <game>/src/shared/UI/Components/
+   cp build/fusion/*.luau <game>/src/client/UI/
+   cp references/ScaleLayout.luau <game>/src/shared/UI/ScaleLayout.luau
+   python scripts/verify_framework_bindings.py --ui <game>/src/client/UI --client <game>/src
+   ```
+   `UIController` (a plain ModuleScript in that scaffold - there is no framework)
+   mounts pages and must call `ScaleLayout.fit(gui)` after parenting each one, and
+   its `Start(services)` is where each page's props are bound to controller
+   `State`. A project with no `src/client/Controllers/UIController.luau` uses
+   `scripts/emit_mount.py` to write a `UIMount` LocalScript instead.
+   Generated files are rebuilt, never edited.
+6. **Check in Studio** (Studio MCP): run `python scripts/studio_preview.py build --page Page`
+   in the background, send the snippet it prints to `execute_luau` (Edit),
+   `screen_capture`, rebuild with `--device <the GUI size it reported>` and compare
+   with that PNG, then send `--cleanup` and stop the server. The capture is not at
+   GUI scale: crop both images to the window and scale them to the same width, and
+   measure `AbsoluteSize`/`TextBounds` in Luau rather than eyeballing.
 
-Every icon in this skill is generated or drawn by the skill itself (no third-party icon pack is needed). A page builds before any icon exists: an `icon` element with no matching PNG is skipped in the preview and carries a named placeholder in the emitted tree.
+## Design tokens
 
-**Generate on Cloudflare, not on a GPU.** Measured on the same prompts:
+Design px are at the 1280x720 reference. One px is ~0.6pt on a small phone and
+1.5px on a 1080p monitor, so values are roughly Material 3 dp doubled. Use the
+names from `ui_kit`; a number that is not a token needs a reason.
 
-| | Kaggle / SDXL | Cloudflare / FLUX.1-schnell |
+| Token | Value | Basis |
 |---|---|---|
-| Per icon | 59s | **1.2s** |
-| 33-icon set | ~40 min | **~40s** |
-| Rejected by the checks | 12 of 38 | **0 of 33** |
+| `SPACE` | xxs 4, xs 8, sm 12, md 16, lg 24, xl 32, xxl 48 | 4px grid (M3) |
+| `TYPE` (font px, box) | title 44/56, heading 36/44, body 32/40, label 28/36 | body ~35% of a row |
+| `TOUCH_H` | 76 | 44pt on a 640x360 phone (0.5 x 1.2 phone boost) |
+| `ROW_H`, `ROW_PAD` | 88, [6, 24] | the row is the touch target |
+| `WINDOW_PAD`, `WINDOW_W` | 32; sm 560, md 760, lg 960 | M3 dialog padding 24dp |
+| `MODAL_MAX_H` | 520 | tallest holder that fits a 2:1 phone with the boost |
+| theme `radius` | xs 6, sm 10, md 16, lg 24, xl 32, `pill` | M3 corner scale |
+| theme `stroke`, `shadowOffset` | 5, 7 | one stroke weight per screen |
 
-The reason is hardware, not prompting. Kaggle hands out a Tesla P100 (sm_60,
-2016) or a T4, with no way to choose, and **neither supports bf16** - which every
-current model is built around. A 12B FLUX-class model dies with CUDA OOM on that
-card even with CPU offload. Cloudflare runs it on their hardware and returns a
-PNG.
+## Rules
 
-    python scripts/gen_icons_cf.py --manifest <your icons manifest>.json         --out <project>/_cf_raw
-    python scripts/icon_cutout.py --in <project>/_cf_raw --out <project>/icons         --size 256 --sheet <project>/icons_sheet.png
-    python scripts/glyphs.py --out <project>/icons --size 256
-    python scripts/upload_icons.py --icons <project>/icons --map <project>/icons.json
+- **Padding comes from the surface's size**: content sits >= 24px inside a
+  window/panel (short side >= 240), >= 12px inside a card/row/button (>= 72),
+  >= 6px inside a chip (>= 40). Add padding; never shrink the surface to fit.
+- **Corners are a pixel scale, not a fraction.** `"corner": "auto"` (default)
+  takes 18% of the short side snapped to a token, capped at `lg`, never rounder
+  than its parent, concentric when it hugs the parent's edge (inner = outer - gap).
+  `"pill"` for round ends. Radius over 30% of the short side is a defect.
+- **Size controls to their content; put the touch target on what the player
+  aims at.** A settings row is the button, so its switch is switch-sized.
+  A choice among options is one `segmented` track, not separate buttons.
+- **Compute container heights** with `window_height()` / `stack_height()`.
+  Holders stay <= `MODAL_MAX_H` tall; longer content goes in `scroll_body` with
+  the window at `MODAL_MAX_H`, and actions that must stay reachable go in the
+  window `footer`, not at the end of the scroll.
+- **Every element is a token**: padding/gaps from `SPACE`, text from `TYPE`,
+  colours from theme names (`ink`, `inkSoft`, `onDark` - never a literal).
+- **Dynamic text ships as `"<unbound>"`** with `"samples"` (the longest real
+  strings, which `text_fit` measures). Never `--`, `0` or `""`: those look like
+  real values when a binding is dead.
+- **Depth stack on every panel and button** (shadow offset down and hue-shifted,
+  top-lit gradient, one outer stroke weight). Text on light panels has no stroke.
+- **Keep the thumbstick zone (bottom-left), jump zone (bottom-right), Roblox top
+  bar and player list clear** for HUD elements; modal windows are exempt.
+- Green price buttons carrying the currency icon. Grid cells carry `aspect`.
+  Never rotate an element inside a clipping parent (Roblox does not clip it).
 
-`references/icons.example.json` shows the manifest format (a shared `style`
-anchor plus one short subject prompt per icon). Needs `CF_ACCOUNT_ID` and
-`CF_API_TOKEN` (Account > Workers AI > Read). The
-budget is **10,000 neurons/day**, and the MEASURED cost is **~141 neurons per
-1024px 4-step image**, so about **70 images/day**. The published per-tile formula
-predicts 57.6 and is 2.4x optimistic - trust the dashboard, not the price list.
+## The kit (`scripts/ui_kit.py`)
 
-Two operational facts: the endpoint takes **only `prompt` and `steps`** (width,
-height and seed return HTTP 400, so there is **no seed** and a reroll is a real
-reroll), and the safety filter throws false positives - "one metal grain silo
-tower" came back NSFW, which needs a **reword, not a retry**.
+| Function | Builds |
+|---|---|
+| `page(name, children, theme, kind="page"\|"hud")` | a page; `hud` is always visible, `page` starts hidden |
+| `window(title, w, h, accent, body, header="flush"\|"bar"\|"plain", footer=[...])` | modal window; `flush` = title bar across the top edge sharing its corners, close button in the bar; `footer` pins buttons under the body |
+| `window_height(body_h, footer=False)`, `stack_height(heights)` | heights that fit; `WINDOW_W`, `MODAL_MAX_H` |
+| `window_body(children)`, `scroll_body(children)` | the body under the header (column, md gap); the scroll version clears stroke + shadow and lines its rows up with the header |
+| `section(title, first=False)` | group heading aligned with row captions |
+| `row(name, caption, control)`, `toggle`, `slider` | settings rows; `slider` prints its value |
+| `segmented(name, options, selected, dispatcher)` | one track, a filled chip on the choice; prop `<Name><Option>Selected` per option |
+| `switch(on)` | 96x52 pill switch (visual; the row is the target) |
+| `text_button(name, text, colour, w=None)` | captioned button; `w=None` spans the width |
+| `text(t, role)`, `label`, `icon`, `frame`, `button`, `icon_button`, `tab` | primitives |
+| `pill`, `bar`, `well`, `slot`, `shop_tile`, `price_button`, `price_tag`, `list_row` | HUD, shop, inventory and quest pieces |
+| `row_layout(gap, dir, align)`, `grid_layout(cell, cols, gap)` | layouts (`align` is the main axis) |
 
-Then **look at the sheet**. The check that matters is `extra_objects`: image
-models pluralise small nouns, and a sheet of seven chickens passes every colour
-statistic ever written. A multi-object generation is CROPPED to the best object
-plus anything clustered with it, and flagged `SALVAGED` so it gets looked at.
+Repeated kit pieces are named components (`ToggleRow`, `SliderRow`, `SectionHeading`,
+`SegmentOption`, `ActionButton`, `IconButton`, `ShopTile`, `InventorySlot`,
+`StatPill`, `PriceButton`, `PriceTag`, `QuestRow*`). Mark your own repeated
+pieces the same way with `"component": "Name"`.
 
-**SYMBOLS ARE DRAWN, NOT GENERATED**, and that held for every model tried.
-`glyphs.py` draws close, tick, heart, star, lock, plus, minus and arrow with a
-dilation-based uniform outline. Generated attempts returned a scribble for the X,
-a down-arrow for the tick and a games controller for the heart. Geometry is not
-an image-generation problem, and a drawn set is consistent by construction.
+## Spec reference
 
-Kaggle is OFF for everything, icons and meshes alike (see the notice at the top):
-its terms ban this use. Use the Cloudflare route above.
-
-### 2. Pages
-
-Write a small spec generator (a Python script that builds the dicts with
-`scripts/ui_kit.py`), not five hand-edited JSON files. A typical set is five
-pages: HUD, shop, inventory, quests, settings.
-
-```bash
-python scripts/ui_build.py <your spec>.json --out mockups --icons icons
-# builds all three outputs; pass --png / --model / --luau to build only some
-```
-
-Elements: `panel`, `button`, `frame`, `label`, `icon`. Containers take
-`layout: {type: list|grid, ...}`, `padding` and `aspect`. Sizes and positions are
-UDim2 `[sx, ox, sy, oy]` with an `anchor` - Roblox's rules, not CSS.
-
-Every `panel` and `button` expands to **the depth stack** automatically: a shadow
-offset down in a darker, hue-shifted-toward-blue colour, a face with a top-lit
-`UIGradient` at rotation -90, and a dark outer `UIStroke` of identical thickness
-everywhere. That stack is the whole difference between flat and professional in
-both community guides, and it is not a per-element decision.
-
-The guides' **inset bright highlight is OFF by default**. It reads as a lit
-edge on a saturated Figma button and as a second border with a visible gap in
-Roblox; on cream panels it looked like white lines drawn on everything. The
-gradient already carries the top-light. Re-enable per element with
-`highlight: true`, or theme-wide.
-
-### 3. Into Studio
-
-Paste `Page.lua` into `execute_luau`, then `capture_screenshot`. A `ScreenGui`
-under `StarterGui` renders live in the viewport, so the UI is checkable in EDIT
-mode with no playtest: the viewport renders a `ScreenGui` under `StarterGui` live,
-so drive the real controller into it and screenshot. Clear the injected
-instances afterwards so the saved place carries no drift.
-
-Icons still need real asset IDs. `to_instances` emits
-`rbxassetid://ICON_<NAME>` placeholders - upload with `roblox-3d-model`'s
-`upload_asset.py` as **assetType Image, never Decal** (a Decal wraps an image and
-has a different id; assigning it renders nothing, with no error), then
-substitute.
-
----
-
-### 4. Responsiveness
-
-Pages are authored at a **reference resolution in offset** - which is how the
-guides build, and what keeps a design predictable - and mapped to the player's
-viewport by **one `UIScale` on the CanvasFrame**, driven by
-`references/UIController.client.lua` from `ViewportSize`.
-
-There is deliberately **no floor** on that scale. A floor of 0.60 was tried and
-was the wrong lever: it made the page render at 768x432 on a 640x360 phone, so it
-stopped FITTING, which is worse than being small.
-
-Touch targets are protected at the source instead. 44pt on a 640x360 phone means
-**88px at a 1280x720 reference**, so `ui_kit.TOUCH_H` is 88 and every interactive
-control is sized from it. That is what "mobile first" actually costs, and it is
-why the shop TILE is the button rather than a small pill inside it.
-
-`verify_ui.py` evaluates every page at four real viewports (640x360, 896x414,
-1024x768, 1920x1080), applies the scale, and fails anything under the minimum
-with the exact px it needs. Run it before believing a page works anywhere but
-your monitor.
-
----
-
-## Layout hygiene: the three things a human notices in one second
-
-These are the complaints a player makes about a UI that passed every other check
-on this list, and they are now enforced by `verify_ui.py` rather than left to
-taste. They are measured on the RESOLVED rectangles at the reference resolution,
-not read off the property tree, because every one of them is a rendering fact.
-
-**1. ELEMENTS MUST NEVER TOUCH.** Minimum 8px between siblings at the reference
-resolution; an overlap is a failure, a gap under 8px is a warning. Two controls
-with no space between them read as one control with a line through it, and at the
-smallest supported scale a 1px gap is a 0px gap. Anything meant to sit on top of
-something else - a sweep over a cooldown dial, a value over a bar - declares
-itself with `"overhang": true`, so that "these overlap" always means either a bug
-or a decision somebody wrote down. Checks: `sibling_overlap`, `sibling_gap`.
-
-**2. CENTRED IS A MEASUREMENT, NOT A PROPERTY.** An element that asks to be
-centred has its rendered centre compared against its parent's, to 1.5px. The
-classic Roblox bug is a `0.5` scale position with no `0.5` anchor: the element
-lands **half its own size** off centre, which looks almost right, and it is
-exactly the error the checker names when it sees it. Never eyeball centring off a
-mockup - the mockup is drawn from the same numbers that are wrong. Check:
-`off_centre`.
-
-**3. NO BOX DRAWN AROUND A CONTROL.** A frame that exists only to position
-something must be `"transparent": true`. An opaque container hugging one child -
-within 6px on every side - is not a container, it is an outline nobody asked for,
-and it is the box-around-a-button defect. The same
-applies to a bar's track hugging its fill. If a control needs a visible border,
-that is a stroke or a padded panel with a stated padding, not an accidental
-wrapper. Check: `wrapper_box`.
-
-**A note on what these checks cost.** They fire on layouts that were signed off
-by eye and by every other gate, which is the point - but a warning is not a
-licence to widen every gap to 8px mechanically. Read what it names, then either
-fix the spacing or declare the overlap. What is not acceptable is leaving it
-unexamined because the page "looks fine" in the mockup at 1280x720.
-
-## Iterate on `verify_ui.py`, not on the mockup
-
-The mockup PNG is for a human and for sign-off. It is not the iteration loop:
-an image is re-sent on every later tool call in the same context, so re-opening
-it after each tweak is the most expensive way to ask a question the checker
-already answers in text. `verify_ui.py` names the element, the number and the
-rule it broke. **Fix against the text, then look at the PNG once, when the page
-is done.**
-
-This is not a licence to skip the look. The checker cannot see taste, colour
-weight, or whether a screen reads at a glance - and it is drawn from the same
-resolved tree as the layout, so it agrees with the layout by construction. One
-honest look at the end, at the reference resolution.
-
-## Non-negotiables
-
-- **Scale, not Offset**, for size and position. The exception is
-  `UIStroke.Thickness`, which genuinely has no scale.
-- **Touch targets 44pt minimum.** Action buttons 70x70 on small screens.
-- **Keep the thumbstick zone (bottom left), the jump zone (bottom right) and the
-  36px top bar clear.** Put a hotbar bottom-CENTRE for exactly
-  this reason.
-- **One frame per page**, transparent, so a scripter toggles one `.Visible`.
-- **`UIAspectRatioConstraint` inside grid cells**, or tiles distort.
-- **Stroke thickness identical across the screen.** Mixed weights is the single
-  clearest tell of beginner or generated UI.
-- **Text must fit its box at a legible size**, checked by `text_fit`. Do not
-  "solve" a long string by shrinking the label; widen the box or shorten the text.
-- **Never hardcode a text colour.** Use `ink`, `inkSoft`, `onDark` from the theme.
-  A test on a dark theme produced perfect layout with invisible item
-  names because one component had a light-panel brown baked in.
-- **Green price buttons, with the currency icon on them.** A convention, not a
-  preference.
-- **Nothing touches, everything that says it is centred is centred, and no frame
-  draws a box round its child.** See "Layout hygiene" above - three checks, all
-  enforced.
-
----
-
-## Themes: writing your own theme file
-
-A spec's `"theme"` is either an inline object or a path to a JSON file, resolved
-relative to the spec. `references/theme.json` is the default and the template to
-copy. Every value in it is read by the renderer and the emitter from the one
-file, so changing it restyles the PNG and the `.model.json` together.
+Elements: `panel`, `button`, `frame`, `label`, `icon`, `textbox`, `scroll`.
+Sizes and positions are UDim2 `[sx, ox, sy, oy]` with `anchor`, in design px.
 
 | Key | Meaning |
 |---|---|
-| `stroke` | Outer `UIStroke` thickness on panels and buttons (default theme: 5) |
-| `textStroke` | Default text stroke (4); override per label, 0 for small dark text |
-| `corner` | Corner radius as a scale (0.2) |
-| `shadowOffset` | Pixels the depth-stack shadow sits below the face (7) |
-| `outline` | Hex colour of every stroke |
-| `backdrop` | Preview-only ground: one hex, or two hexes for a vertical gradient |
-| `backdropImage` | Optional preview-only screenshot of your game world to judge the UI over; never emitted |
-| `palette` | Named colours (`panel`, `gold`, `green`, `ink`, `onDark`, ...). Elements refer to them by name; never hardcode a text colour |
-| `font`, `fontStyle` | `FredokaOne` (default, bundled), `BuilderSans`, `SourceSans`, `Merriweather`, `Montserrat`. Only Fredoka previews exactly; the others fall back to a system font in the PNG and Studio is truth |
-| `flat` | `true` emits solid fills instead of the top-lit gradient |
-| `highlight` | `true` turns the inset highlight on theme-wide |
-| `motion` | Hover, press and open-style numbers, emitted as attributes and played by `references/UIController.client.lua` |
+| `padding` | `n`, `[v, h]` or `[t, r, b, l]` |
+| `layout` | `{type: list\|grid, dir, gap, align, cell, cols}` |
+| `corner` | `"auto"`, token, `"pill"`, px |
+| `colour`, `alpha`, `transparent`, `outline`, `pattern`, `gradientSlice` | surface look (`pattern` from `patterns.py`) |
+| `text`, `textScale`, `textColour`, `textStroke`, `align`, `wrap`, `samples` | text |
+| `bind: {Prop: "PropName"}`, `on: {Event: "Prop"\|["Prop", arg]}` | Fusion props; listed in the page's `-- @unbound:` header and gated by `verify_framework_bindings.py` |
+| `component: "Name"\|true` | a Fusion component; every node with the same name shares one template |
+| `animate: {Prop: {spring: [speed, damping]}\|{tween: [time, style, dir]}}` | wrap that property in `scope:Spring` / `scope:Tween` (opt-in; nothing animates by default) |
+| `opens`, `closes`, `toggles`, `modal`, `enabled`, `visible` | page behaviour (attributes for `UIController`) |
+| `ghost` | button with no surface (a hit area inside a control) |
+| `inset` | a control's own anatomy inset, replacing the padding tier |
+| `flush`, `overhang` | deliberately edge-to-edge / proud of its parent (skips gap and inset checks) |
+| `rule` | a divider exactly one stroke thick |
+| `phone: {anchor, pos}`, `keepPosition`, `zoneOk`, `centre` | placement overrides (see responsive layout) |
+| `wrapperClass`, `captionName`, `selfFace`, `paintable` | how a button's named instance is built, for controllers that recolour it |
 
-Panels take `alpha` for translucency.
+## Responsive layout
 
-**Surfaces carry a PATTERN layer, not just a gradient.** `scripts/patterns.py` draws
-sheen, stripes, dots, clouds and grain; any panel/button/frame takes
-`"pattern": {name, colour, opacity, tile, fade}`. Leaving it out is why a UI built
-from shapes alone reads flat. Upload `pattern_*.png` with the icons. A patterned
-surface moves its children into a `Content` frame so a layout never grabs the
-pattern.
+Pages are designed in offset at 1280x720 and ship in scale (`scale_layout.py` +
+`references/ScaleLayout.luau`). The CanvasFrame fills the screen, clamped to 2:1.
+Each top-level element is a holder: RelativeXX size, anchored to the screen edge
+it sits on, margins multiplied by `k = canvasWidth / 1280`. Strokes, corners and
+text caps scale by `k` too. Screens under 800 wide or 500 tall are phones: each
+holder's `DeviceScale` is 1.2, shrunk if the holder would leave the screen.
+`"phone": {anchor, pos}` gives an edge pin used only on phones (e.g. to clear the
+top bar, which covers x 16..164, y 10..58 px). `ui_build` refuses any offset left
+inside a holder. `--layout offset` keeps the old single-UIScale page.
 
-**Motion is data too.** A theme's `"motion"` block (hover scale/rotate/time/style,
-press scale/time, page open style) is emitted as attributes and played by
-`references/UIController.client.lua`. Many games open menus INSTANTLY and put the
-motion on buttons and content. The PNG cannot prove motion - playtest it.
+The emitter already handles the Roblox behaviours the preview has to match:
+`TextSize` is line height (1.22 em for Fredoka), UIStrokes are drawn `Inner`,
+children are measured against the padded content box, vertical lists align on
+their main axis, scroll list cells keep design px scaled at runtime, and text caps
+include the phone boost. Hand-written UI must do the same or it will not match.
+
+## Checks (`verify_ui.py`)
+
+Evaluated at the reference and four devices. **fail**: `touch_target` (44pt),
+`text_fit` (>= 55% of design and >= 11pt), `viewport_fit`, `safe_zone`,
+`rotated_clip`, `missing_icon`, `sibling_overlap`, `off_centre`, `corner_ratio`,
+`content_inset`. **warn**: `overflow`, `sibling_gap` (< 8px), `wrapper_box`,
+`stroke_mix`, `grid_aspect`, `corner_size`, `corner_nesting`, `phone_fit`,
+`text_shrunk` (under 90% of its role size, so it reads smaller than its siblings).
+**info**: `offset_size`, `off_grid`. `--self-test` proves each check can go red.
+Dead-label gates: `verify_framework_bindings.py` (Fusion), `verify_labels.py`
+(plain instances).
+
+## Icons
+
+- **Symbols are drawn, not generated**: `python scripts/glyphs.py --out icons --size 256`
+  (close, tick, plus, heart, star, lock, arrows, gear, ...; `--white` for tintable).
+- **Content icons** (items, currency) are generated on Cloudflare Workers AI
+  (`CF_ACCOUNT_ID`, `CF_API_TOKEN`; ~70 images/day free):
+  `gen_icons_cf.py --manifest m.json --out raw`, then
+  `icon_cutout.py --in raw --out icons --size 256 --sheet sheet.png`. Keep the
+  manifest's style anchor identical and prompts under 77 CLIP tokens, framing
+  first. Look at the sheet; reroll anything REJECTed (multiple objects, cut by
+  the frame) and look at anything SALVAGED. Never chroma-key; the cutout flood
+  fills from the border. LOOK at the cut icons over a dark AND a light colour,
+  not on the checkerboard sheet: that is where cut-out highlights and rim dots
+  show. Interior regions are cleared only when they match the backdrop exactly
+  (white glints and paper survive) and rims are unmixed into soft alpha. Ask
+  for a green-screen backdrop (FLUX often ignores it; a saturated key also
+  clears its own shadows by hue). Menu/UI icons (profile, shop, daily) are
+  content icons too: users found drawn glyphs "chopped" next to generated art.
+  An image that already has transparency (ChatGPT exports) is never cut, only
+  trimmed/centred/resized: flattening it to RGB made the transparent area black
+  and the cut then removed the dark outlines.
+- **Upload** with `upload_icons.py` as assetType **Image** (a Decal id renders
+  nothing), pass the map to `--icon-map`. `badge_icon.py` makes a 512px circular
+  badge image from an icon.
+- Copy files one by one into cloud-synced folders; replacing a directory makes
+  the sync client keep stale copies.
+
+## Themes
+
+`"theme"` is `"default"` (`references/theme.json`), a path, or an inline object.
+Keys: `stroke`, `textStroke`, `corner`, `radius`, `shadowOffset`, `outline`,
+`palette` (named colours), `font` (`FredokaOne` previews exactly; `BuilderSans`,
+`SourceSans`, `Merriweather`, `Montserrat` preview approximately), `fontStyle`,
+`flat` (solid fills), `highlight` (inset highlight), `motion` (hover/press/open
+numbers played by `references/UIController.client.lua`), and preview-only
+`backdrop` / `backdropImage`.
 
 ## References
 
-- `references/ui-recipes.md` - the measured numbers, the depth stack, page
-  composition, and the sources
-- `references/icons.example.json` - an example icon manifest showing the prompt
-  budget and the shared style anchor
-- `references/theme.json` - the default theme, the template for your own
-- `references/fonts/` - Fredoka and Fredoka One, used by the renderer. These font
-  files are licensed under the SIL Open Font License (OFL) and may be redistributed.
-
-## `verify_labels.py` - the dead-label gate
-
-```bash
-python verify_labels.py --ui src/ui --client src/client
-```
-
-Every label carrying the placeholder sentinel must be named by some controller,
-or the build fails. This is the gate for the placeholder rule at the top of this
-file, and it is proven to fail: rename one binding and it goes red.
-
-It understands two shapes of reference - the literal (`"AmmoCount"`) and one
-ASSEMBLED from a row index (`` `BankRow{i}` .. "Name" ``), because a first
-version understood only the literal and reported ten WORKING labels as dead.
-`--sentinel` overrides the default `<unbound>`; whatever you choose, it must be a
-string the live code can never produce.
+- `references/ui-recipes.md` - the design basis: depth stack, colour, shop
+  composition, icon schools, Material 3 / Apple HIG mapping, sources.
+- `references/rojo-and-legacy.md` - plain-instance `.model.json` route, icon bank,
+  file-based gates.
+- `references/studio_checks.luau` - live checks run inside Studio.

@@ -23,7 +23,12 @@ THE CHECKS
   safe_zone        Anything inside the thumbstick zone, the jump zone, or the
                    36px Roblox top bar inset. Skipped inside a "modal": true
                    window, because those controls are not drawn while a dialog
-                   is up.
+                   is up. A node (and its subtree) may carry
+                   "zoneOk": {"thumbstick": "<why>"} for a placement the OWNER
+                   chose knowingly; the hit is then reported as info WITH the
+                   reason, never silently (added 2026-11-08: Balloon Wars' lobby
+                   stack is bottom-left by user decision; only a few buttons
+                   wide, so most of the thumbstick zone stays free).
   rotated_clip     A rotated element inside a ClipsDescendants parent. Roblox
                    DOES NOT CLIP ROTATED DESCENDANTS: it lints clean, exits 0,
                    and throws diagonal bands across the viewport.
@@ -38,6 +43,19 @@ THE CHECKS
                    that has quietly become unreadable. This measures the shrink
                    with the real font and fails when the on-device result drops
                    below a legible size.
+  corner_ratio     A rounded rectangle whose radius is over 30% of its short
+                   side: it reads as a blob, neither a card nor a pill. Use a
+                   smaller token, or "corner": "pill" if round ends are meant.
+  corner_size      A radius over the theme's xl token. Usually the legacy
+                   Scale corner (0.2) ballooning on a big window.
+  corner_nesting   A surface rounder than the surface it sits in, or one that
+                   hugs its parent's edge without being concentric with it
+                   (inner radius should be outer radius minus the gap).
+  content_inset    Content closer to the edge of the surface it sits on than
+                   that surface's tier allows (window 24px, card/row/button
+                   12px, small chip 6px at the reference). Measured to the
+                   TEXT side a label is aligned to, through transparent frames.
+  off_grid         A padding or gap that is not a multiple of 4 (info).
   overflow         A child whose resolved rect leaves its parent. Set
                    "overhang": true on an element that is MEANT to sit proud of
                    its parent, such as a close button on a window corner - a
@@ -75,6 +93,9 @@ DEVICES = [
 ]
 SMALL = (640, 360)
 TOUCH_MIN = 44
+# Mirrors references/ScaleLayout.luau (PHONE_MAX_WIDTH/HEIGHT, PHONE_SCALE).
+PHONE_MAX_W, PHONE_MAX_H, PHONE_SCALE = 800, 500, 1.2
+MODAL_MAX_H = 520   # 1280 / (2 x 1.2) = 533 fits a 2:1 phone; minus a margin
 TOPBAR = 36
 
 # The pages are authored at a reference resolution in OFFSET and mapped to the
@@ -136,6 +157,46 @@ PLAYERLIST = (0.79, 0.0, 1.0, 0.31)
 #             that exists only to position something must be transparent.
 MIN_GAP_PX = 8
 CENTRE_TOL_PX = 1.5
+
+# --------------------------------------------------------------- shape + inset
+#
+# Added 2026-11-26 from Material 3 and Apple's HIG, after a user's main complaints
+# about generated UI were "no padding" and "corners too round for the size".
+# Material: fixed corner scale 4/8/12/16/28dp, dialogs pad 24dp, list rows pad
+# 16dp. Apple: ~12pt around bezelled elements, concentric corners. Reference px
+# are ~2x a dp on the smallest phone, so the tiers below are about half of the
+# design-system dp values doubled, rounded to the 4px grid and tuned on real pages.
+CORNER_MAX_RATIO = 0.30
+INSET_TIERS = ((240, 24), (72, 12), (40, 6))  # (surface short side >=, min inset px);
+# under 40px (a bar track, a fill) is too thin to pad and is not checked
+
+
+def inset_need(w, h):
+    m = min(w, h)
+    for side, need in INSET_TIERS:
+        if m >= side:
+            return need
+    return 0
+
+
+def content_items(node):
+    """Visible things inside a surface, looking THROUGH transparent frames."""
+    for c in node.children:
+        sp = c.spec
+        if sp.get("overhang") or sp.get("modal") or sp.get("flush"):
+            # "flush": true is a deliberate edge-to-edge part of its parent
+            # (a window's title bar, its filler, a divider rule).
+            continue
+        if sp.get("type") == "scroll":
+            # A viewport, not content: what is inside scrolls past the
+            # surface's edges by design. Its children are checked against
+            # the surfaces INSIDE it.
+            continue
+        kind = sp.get("type", "frame")
+        if kind in ("label", "icon") or ui_build.is_surface(sp):
+            yield c
+        elif c.children:
+            yield from content_items(c)
 WRAP_TIGHT_PX = 6
 
 
@@ -164,7 +225,20 @@ def check(spec, theme, icons, path):
 
     # Every device the design claims to support, and the worst case across them.
     scales = {name: ui_scale(vw, vh, ref[0], ref[1]) for name, vw, vh in DEVICES}
-    worst_dev, worst_scale = min(scales.items(), key=lambda kv: kv[1])
+    # A SCALE-layout page (the default) gets ScaleLayout's DeviceScale on phones:
+    # every holder is drawn 1.2x on a GUI area under 800 wide or 500 tall. The
+    # touch and text checks must see what ships, or TOUCH_H gets sized for a
+    # phone that does not exist and every control is 14% too big everywhere.
+    # (viewport_fit below keeps the raw canvas scale: the canvas fits the screen,
+    # DeviceScale grows the holders inside it, and phone_fit checks those.)
+    seen = dict(scales)
+    if (spec.get("layout") or "scale") == "scale":
+        for name, vw, vh in DEVICES:
+            if vw < PHONE_MAX_W or vh < PHONE_MAX_H:
+                seen[name] *= float(spec.get("phoneScale", PHONE_SCALE))
+            elif name == "tablet":   # a touch screen: ScaleLayout's TabletScale
+                seen[name] *= float(spec.get("tabletScale", 1))
+    worst_dev, worst_scale = min(seen.items(), key=lambda kv: kv[1])
 
     for name, vw, vh in DEVICES:
         sc = scales[name]
@@ -177,9 +251,22 @@ def check(spec, theme, icons, path):
 
     strokes = set()
 
-    def visit(node, parent_spec, small_node, in_modal=False):
+    # showOn is set on a holder and inherited by everything inside it.
+    show_on = {}
+
+    def mark(n, inherited=None):
+        inherited = n.spec.get("showOn") or inherited
+        if inherited:
+            show_on[id(n)] = inherited
+        for c in n.children:
+            mark(c, inherited)
+
+    mark(big)
+
+    def visit(node, parent_spec, small_node, in_modal=False, zone_ok=None):
         s = node.spec
         in_modal = in_modal or bool(s.get("modal"))
+        zone_ok = {**(zone_ok or {}), **(s.get("zoneOk") or {})}
         kind = s.get("type", "frame")
         name = s.get("name") or kind
 
@@ -204,7 +291,9 @@ def check(spec, theme, icons, path):
         # declare "samples" for a dynamic label instead (the sentinel gate still runs).
         if kind in ("label", "button") and str(s.get("text", "")) and s.get("text") != "<unbound>":
             texts.append(str(s["text"]))
-        if kind in ("label", "button"):
+        if kind == "textbox" and s.get("placeholder"):  # what shows before typing
+            texts.append(str(s["placeholder"]))
+        if kind in ("label", "button", "textbox"):
             texts += [str(t) for t in s.get("samples") or []]
         for txt in texts:
             _, _, rw, rh = node.rect
@@ -220,6 +309,11 @@ def check(spec, theme, icons, path):
                     f"{name}: {txt!r} only fits at {fitted}px in a "
                     f"{rw:.0f}x{rh:.0f} box, down from the designed {designed}px "
                     f"({fitted / designed:.0%}). Widen the box or shorten the text.")
+            elif fitted < designed * 0.9 and not s.get("wrap"):
+                add("warn", "text_shrunk",
+                    f"{name}: {txt!r} shrinks to {fitted / designed:.0%} of its role size "
+                    f"in a {rw:.0f}px box, so it reads smaller than its siblings; "
+                    "widen the box or shorten the text")
             elif on_device < MIN_TEXT_PT:
                 add("fail", "text_fit",
                     f"{name}: {txt!r} renders at {on_device:.0f}pt on "
@@ -250,6 +344,9 @@ def check(spec, theme, icons, path):
                 # sabotage test stopped tripping when touch_target moved to the
                 # scale model and this did not.
                 for dev, vw, vh in DEVICES:
+                    is_phone = vw < PHONE_MAX_W or vh < PHONE_MAX_H
+                    if show_on.get(id(node)) == ("notPhone" if is_phone else "phone"):
+                        continue   # not shown on this device class
                     sc = scales[dev]
                     ox = (vw - ref[0] * sc) / 2
                     oy = (vh - ref[1] * sc) / 2
@@ -258,6 +355,12 @@ def check(spec, theme, icons, path):
                     for zone, label in ((THUMBSTICK, "thumbstick"),
                                         (JUMPZONE, "jump button"),
                                         (PLAYERLIST, "Roblox player list")):
+                        if overlaps(dev_rect, zone, (vw, vh)) \
+                                and label.split()[0] in zone_ok:
+                            add("info", "safe_zone",
+                                f"{name} sits in the {label} zone on {dev} - accepted: "
+                                f"{zone_ok[label.split()[0]]}")
+                            break
                         if overlaps(dev_rect, zone, (vw, vh)):
                             add("fail", "safe_zone",
                                 f"{name} sits in the {label} zone on {dev} "
@@ -294,7 +397,11 @@ def check(spec, theme, icons, path):
         if parent_spec is not None and not s.get("overhang"):
             px, py, pw, ph = node_parent_rect[id(node)]
             x, y, w, h = node.rect
-            if x < px - 1 or y < py - 1 or x + w > px + pw + 1 or y + h > py + ph + 1:
+            # A SCROLL's content may run past its bottom - that is what scrolling
+            # is for (2026-11-13) - but never past its sides or its top.
+            below_ok = parent_spec.get("type") == "scroll"
+            if x < px - 1 or y < py - 1 or x + w > px + pw + 1 or (
+                    y + h > py + ph + 1 and not below_ok):
                 add("warn", "overflow",
                     f"{name} leaves its parent by "
                     f"{max(px - x, py - y, x + w - px - pw, y + h - py - ph):.0f}px")
@@ -307,10 +414,26 @@ def check(spec, theme, icons, path):
         kids = [
             k for k in node.children
             if not k.spec.get("overhang") and not k.spec.get("modal")
+            and not k.spec.get("flush")   # an edge-to-edge bar abuts by design
         ]
+        # The segments of ONE control (ghost buttons in a selector track) abut
+        # by design: they are one surface split into hit areas.
+        if kids and all(k.spec.get("ghost") for k in kids):
+            kids = []
         for i, a in enumerate(kids):
             ax0, ay0, aw, ah = a.rect
             for b in kids[i + 1:]:
+                # Mutually exclusive STATES of one slot (added 2026-11-26,
+                # Last One Standing S10: a radial menu draws a different ring
+                # of items per category in the same place). Siblings sharing a
+                # "stateGroup" are never visible together, so they may overlap;
+                # each one is still checked against everything else.
+                sg = a.spec.get("stateGroup")
+                if sg and sg == b.spec.get("stateGroup"):
+                    continue
+                # A phone-only and a not-phone holder are never on screen together.
+                if {a.spec.get("showOn"), b.spec.get("showOn")} == {"phone", "notPhone"}:
+                    continue
                 bx0, by0, bw, bh = b.rect
                 ox = min(ax0 + aw, bx0 + bw) - max(ax0, bx0)
                 oy = min(ay0 + ah, by0 + bh) - max(ay0, by0)
@@ -383,6 +506,10 @@ def check(spec, theme, icons, path):
             # rules only look contradictory because this one was too broad.
             if node.children[0].spec.get("type") == "label":
                 pad = None
+            # A knob in a pill track (switch, slider) is a control's anatomy,
+            # not a box drawn round something.
+            if s.get("corner") == "pill":
+                pad = None
             if pad is not None and -1 <= pad <= WRAP_TIGHT_PX:
                 child = node.children[0].spec
                 add("warn", "wrapper_box",
@@ -391,9 +518,89 @@ def check(spec, theme, icons, path):
                     f"draws a box around it; a frame that only positions "
                     f"something needs \"transparent\": true")
 
+        # --- CORNERS: A SIZE SCALE, NOT A FRACTION ------------------------
+        if ui_build.is_surface(s):
+            x, y, w, h = node.rect
+            m = min(w, h)
+            mode = ui_build.RESOLVED_R.get(id(s), (node.r, "px"))[1]
+            tokens = ui_build.radius_tokens(theme)
+            if mode != "pill" and m > 0 and node.r > CORNER_MAX_RATIO * m + 0.5:
+                add("fail", "corner_ratio",
+                    f"{name}: radius {node.r:.0f}px on a {w:.0f}x{h:.0f} surface is "
+                    f"{node.r / m:.0%} of its short side (max {CORNER_MAX_RATIO:.0%}); "
+                    f"use a smaller token or \"corner\": \"pill\"")
+            if mode != "pill" and node.r > tokens["xl"] + 0.5:
+                add("warn", "corner_size",
+                    f"{name}: radius {node.r:.0f}px is over the xl token "
+                    f"({tokens['xl']}px); a big panel does not need a big curve "
+                    f"(legacy Scale corners do this - use \"auto\" or a token)")
+            for c in content_items(node):
+                if not ui_build.is_surface(c.spec):
+                    continue
+                cmode = ui_build.RESOLVED_R.get(id(c.spec), (c.r, "px"))[1]
+                if cmode == "pill" or c.r <= tokens["xs"] + 0.5:
+                    continue
+                cx, cy, cw, ch = c.rect
+                gap = min(cx - x, cy - y, x + w - cx - cw, y + h - cy - ch)
+                cn = c.spec.get("name") or c.spec.get("type")
+                if gap < 0:
+                    continue
+                if c.r > node.r + 0.5:
+                    add("warn", "corner_nesting",
+                        f"{cn} (radius {c.r:.0f}) is rounder than {name} "
+                        f"(radius {node.r:.0f}) that it sits in")
+                else:
+                    # same floor as ui_build.corner_radius: sm for button-sized
+                    floor = tokens["sm"] if min(cw, ch) >= 64 else tokens["xs"]
+                    want = max(node.r - gap, floor)
+                    if gap < node.r and c.r > want + 2:
+                        add("warn", "corner_nesting",
+                            f"{cn} sits {gap:.0f}px inside {name}'s {node.r:.0f}px "
+                            f"curve with radius {c.r:.0f}; concentric is {want:.0f}")
+
+        # --- PADDING: CONTENT NEVER HUGS THE EDGE OF ITS SURFACE ------------
+        if ui_build.is_surface(s) and node.children:
+            x, y, w, h = node.rect
+            # "inset": n declares a CONTROL's anatomy (the 6px ring round a
+            # segmented selector's chip), not a container's padding.
+            need = s.get("inset", inset_need(w, h))
+            worst = None
+            for c in content_items(node):
+                cx, cy, cw, ch = c.rect
+                sides = {"left": cx - x, "top": cy - y,
+                         "right": x + w - cx - cw, "bottom": y + h - cy - ch}
+                if c.spec.get("type") == "label":
+                    # The GLYPHS are the content, not the label box: TextScaled
+                    # draws at height*textScale centred, and horizontally the
+                    # text hugs only the side it is aligned to.
+                    glyph = ch * c.spec.get("textScale", 0.62)
+                    sides["top"] += (ch - glyph) / 2
+                    sides["bottom"] += (ch - glyph) / 2
+                    al = c.spec.get("align", "center")
+                    if al != "left":
+                        sides.pop("left")
+                    if al != "right":
+                        sides.pop("right")
+                for side, v in sides.items():
+                    if v < need - 0.5 and (worst is None or v < worst[0]):
+                        worst = (v, side, c.spec.get("name") or c.spec.get("type"))
+            if worst:
+                v, side, cn = worst
+                add("fail", "content_inset",
+                    f"{cn} is {v:.0f}px from the {side} edge of {name} "
+                    f"({w:.0f}x{h:.0f}); content on a surface this size needs "
+                    f"{need}px - add padding, do not shrink the surface")
+
+        for key in ("padding",):
+            for v in ui_build.pad4(s.get(key)):
+                if v and v % 4:
+                    add("info", "off_grid", f"{name}: padding {v} is off the 4px grid")
+        if s.get("layout") and s["layout"].get("gap", 8) % 4:
+            add("info", "off_grid", f"{name}: gap {s['layout']['gap']} is off the 4px grid")
+
         for c, sc in zip(node.children, small_node.children):
             node_parent_rect[id(c)] = node.rect
-            visit(c, s, sc, in_modal)
+            visit(c, s, sc, in_modal, zone_ok)
 
     node_parent_rect = {}
     for c, sc in zip(big.children, small.children):
@@ -408,6 +615,30 @@ def check(spec, theme, icons, path):
                 f"{c.spec.get('name', 'element')} is {w:.0f}x{h:.0f}, larger than "
                 f"the {ref[0]}x{ref[1]} reference screen, so it is clipped")
         visit(c, None, sc)
+
+    # PHONE FIT. ScaleLayout grows every holder by DeviceScale 1.2 on phones. The
+    # TALLEST-relative case is a 2:1 phone (the canvas aspect clamp): the canvas
+    # is 2x the screen height wide, so a holder is drawn at 2*H/1280*1.2 of its
+    # design height - 600px of design becomes 421px on a 380px GUI (measured in
+    # Studio, 2026-11-26). Max fitting height = 1280/2.4 = 533; keep a margin.
+    # The runtime shrinks an oversize holder to fit rather than clip it, but that
+    # shrinks its touch targets under 44pt, so this stays a warning.
+    if (spec.get("layout") or "scale") == "scale":
+        for c in big.children:
+            x, y, w, h = c.rect
+            if c.spec.get("type") == "frame" and c.spec.get("transparent"):
+                continue
+            # per-page boost (spec "phoneScale"): the fit limit is ref_w / (2 x boost)
+            ps = float(spec.get("phoneScale", PHONE_SCALE))
+            max_h = round(ref[0] / (2 * ps)) - 13
+            if c.spec.get("fullscreen"):
+                continue   # outside the canvas, all scale: never boosted
+            if h > max_h or w * (640 / ref[0] * ps) > 640 - 24:
+                add("warn", "phone_fit",
+                    f"{c.spec.get('name', 'element')} is {w:.0f}x{h:.0f}; on a 2:1 "
+                    f"phone the phone boost would push it off screen, so ScaleLayout "
+                    f"shrinks it (and its touch targets). Keep holders <= "
+                    f"{max_h}px tall and scroll the body.")
 
     if len(strokes) > 1:
         add("warn", "stroke_mix",
@@ -546,6 +777,35 @@ def self_test(base: Path, icons) -> int:
             {"type": "frame", "name": "Spill", "colour": "red",
              "size": [1, 400, 1, 0]})
     cases["overflow"] = sab(spill)
+
+    def blob(s):
+        s["children"].append({"type": "panel", "name": "Blob", "colour": "panel",
+                              "corner": 0.45, "size": [0, 200, 0, 100],
+                              "pos": [0, 300, 0, 300]})
+    cases["corner_ratio"] = sab(blob)
+
+    def balloon(s):
+        s["children"].append({"type": "panel", "name": "Balloon", "colour": "panel",
+                              "corner": 0.2, "size": [0, 500, 0, 400],
+                              "pos": [0, 300, 0, 100]})
+    cases["corner_size"] = sab(balloon)
+
+    def nested(s):
+        s["children"].append({"type": "panel", "name": "Outer", "colour": "panel",
+                              "corner": "md", "padding": 24,
+                              "size": [0, 400, 0, 300], "pos": [0, 300, 0, 100],
+                              "children": [{"type": "panel", "name": "Inner",
+                                            "colour": "panelAlt", "corner": "xl",
+                                            "size": [1, 0, 1, 0]}]})
+    cases["corner_nesting"] = sab(nested)
+
+    def cramped(s):
+        s["children"].append({"type": "panel", "name": "NoPadding", "colour": "panel",
+                              "size": [0, 400, 0, 300], "pos": [0, 300, 0, 100],
+                              "children": [{"type": "label", "text": "Title",
+                                            "align": "left", "textScale": 0.6,
+                                            "size": [1, 0, 0, 60]}]})
+    cases["content_inset"] = sab(cramped)
 
     bad = 0
     for code, s in cases.items():

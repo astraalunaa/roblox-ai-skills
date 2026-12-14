@@ -17,7 +17,7 @@ Never write a key or token here; record only the NAME of the environment variabl
   executable, or leave empty if it is on PATH (scripts also read the `BLENDER`
   environment variable):
 - Rojo, Wally, Selene, StyLua and Lune must be on PATH (a toolchain manager such
-  as Rokit or Aftman installs them). Note how you installed them:
+  as Rokit installs them; Aftman is not supported). Note how you installed them:
 
 ## Roblox Studio MCP
 

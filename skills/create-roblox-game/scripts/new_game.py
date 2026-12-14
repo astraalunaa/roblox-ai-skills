@@ -50,7 +50,7 @@ criterion passed.
 | 3 | code | `roblox-code/scripts/check.py` all four gates green | [ ] |
 | 4 | map | the prover returns PASS, not UNVERIFIABLE | [ ] |
 | 5 | meshes | manifest lists MEASURED bounds and tri counts, all under budget | [ ] |
-| 6 | ui | mockup PNG and .model.json emitted from the same tree | [ ] |
+| 6 | ui | mockup PNG and Fusion pages in src/client/UI emitted from the same tree; verify_framework_bindings.py lists every prop | [ ] |
 | 7 | animation | verification renders exist AND were looked at | [ ] |
 | 8 | vfx | phase-frozen captures for every effect | [ ] |
 | 9 | sfx | roles filled == roles requested, zero unfilled | [ ] |
@@ -124,7 +124,7 @@ STUBS = {
     },
     "design/ui.json": {
         "screens": [{"name": TODO, "elements": []}],
-        "note": "roblox-ui spec. One tree emits the mockup, the .model.json and the Luau.",
+        "note": "roblox-ui spec. One tree emits the mockup, the Fusion 0.3 pages (src/client/UI) and the Luau preview.",
     },
     "design/animations.json": {
         "rig": "R15",
@@ -200,7 +200,7 @@ def main() -> int:
     print("  design/game.json   the contract - fill it in before any stage runs")
     print("  BUILD.md           the checklist, with an exit criterion per stage")
     print("\nnext:")
-    print(f"  cd {root} && aftman install && wally install")
+    print(f"  cd {root} && rokit install && wally install")
     print("  # design stage: replace every TODO in design/*.json")
     print("  python ~/.claude/skills/create-roblox-game/scripts/validate.py")
     return 0

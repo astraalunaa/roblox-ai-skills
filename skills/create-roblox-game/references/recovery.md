@@ -65,7 +65,15 @@ verdict is known the repair is under a minute.
 
 ---
 
-## Rojo
+## Rojo / Roxo
+
+The full sync ladder is `references/sync.md`. This section is only about
+recovering it.
+
+**With Roxo, recovery has no clicks:** `roxo sessions`, restart the serve if it
+is gone, `roxo wait --for studio`, `roxo status --require-studio`. The plugin
+reattaches by itself once the place is open again. Fall back to the manual
+Connect below only if that wait times out.
 
 Rojo has the same two-halves shape - a `rojo serve` process and a Studio plugin
 that must connect to it - and the same failure modes, plus one worse one.
@@ -73,9 +81,9 @@ that must connect to it - and the same failure modes, plus one worse one.
 Known from this project's own history:
 
 - **Exactly one server and one plugin connection.** Two connections create every
-  new file twice, `Knit.AddControllers` throws on the duplicate name, and every
-  controller dies at once. The symptom is "all my systems stopped", not
-  "duplicate file".
+  new file twice, and the boot requires modules by name, so `require` runs one of
+  two identical copies - your edit may be in the other one. The symptom is "all
+  my changes stopped working", not "duplicate file".
 - **An established TCP connection is not a synced session.** An unaccepted
   "Would you like to connect?" prompt in Studio once blocked syncing for an
   entire session while everything looked connected from outside.
@@ -106,7 +114,8 @@ properly"). A modal blocks everything, so an unattended run has to handle it.
    alone. Never **Delete**. Only choose **Open** if the run's place was unsaved,
    which it should never be.
 4. Reopen the run's place **by file path**, not from the start page.
-5. Reconnect MCP by the routine above, and Rojo if the run uses it.
+5. Reconnect MCP by the routine above, then sync by `references/sync.md`
+   (Roxo reattaches on its own; Rojo needs the manual Connect).
 6. Log it in the ledger as a stall, not an intervention - no human touched it.
 
 ### The prerequisite: save the place, and know which save

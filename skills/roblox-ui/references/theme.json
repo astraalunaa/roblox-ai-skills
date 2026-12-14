@@ -1,9 +1,9 @@
 {
-  "_comment": "One theme, five pages. Numbers come from references/ui-recipes.md: stroke 5, text stroke 4 with Bevel, gradient rotation -90, corner radius as scale. This default theme is a light, warm one (cream ground), because the research says a casual game should NOT default to a dark theme. To make your own theme, copy this file and change the values; see the theme file format in SKILL.md.",
+  "_comment": "Default theme: a light, warm casual style. Copy this file to make your own; keys are listed in SKILL.md (Themes).",
   "font": "FredokaOne",
   "stroke": 5,
   "textStroke": 4,
-  "corner": 0.2,
+  "corner": "auto",
   "shadowOffset": 7,
   "outline": "#231F3C",
   "backdrop": [
@@ -25,7 +25,17 @@
     "cream": "#FFF8E9",
     "ink": "#4A3A22",
     "inkSoft": "#7A6440",
-    "onDark": "#FFFFFF"
+    "onDark": "#FFFFFF",
+    "softText": "#7A6440",
+    "well": "#E4CFA6"
   },
-  "highlight": false
+  "highlight": false,
+  "radius": {
+    "none": 0,
+    "xs": 6,
+    "sm": 10,
+    "md": 16,
+    "lg": 24,
+    "xl": 32
+  }
 }

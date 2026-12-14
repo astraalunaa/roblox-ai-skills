@@ -68,7 +68,7 @@ verified in Studio. Judge every new effect against that level, never below it.
 | Check | Pass |
 |---|---|
 | `python sim/tools/sa_parent_check.py` | 0 SurfaceAppearances off a MeshPart |
-| `lune run sim/tools/lune/build_check.luau <kits/*.luau>` (run from a folder whose `aftman.toml` or `rokit.toml` lists Lune) | every kit OK |
+| `lune run sim/tools/lune/build_check.luau <kits/*.luau>` (run from a folder whose `rokit.toml` lists Lune) | every kit OK |
 | `lune run sim/tools/lune/compile_check.luau <scripts>` | every script OK |
 | `node sim/tools/phys_audit.js [prefix]` | no gap, sink, hover or STILL DOWN line |
 | A sim snap of every move at its beats (`sim/snap.js`), tiled into one sheet per character | looked at once |
@@ -388,7 +388,7 @@ attempts came out "not amazing".
    Before Studio, run Lune: compile check + buildTemplate against Roblox
    reflection: `lune run sim/tools/lune/compile_check.luau <kit>` and
    `lune run sim/tools/lune/build_check.luau <kit>` (run lune from a folder whose
-   `aftman.toml` or `rokit.toml` lists it).
+   `rokit.toml` lists it).
    Not exported: the caster rig animation and ghost afterimages.
 
 Self-review before showing anything (from the theory study): peak in the
@@ -953,6 +953,28 @@ curl "https://apis.roblox.com/toolbox-service/v1/items/details?assetIds=ID1,ID2"
 `items/details` returns name, creator, `createdUtc`, `categoryPath`,
 `fiatProduct.isFree` and `capabilities.shouldSandbox`. That is everything
 `search_assets` would have given you.
+
+**UPDATE 2026-11-07: with Roblox's BUILT-IN Studio MCP, `insert_asset` DOES load
+free Creator Store packs you never took.** Measured on Balloon Wars: 134714047942428
+(235 emitters) and 110654743298855 (26 emitters) both inserted with `sandboxed: true`
+(their scripts are sandboxed), and the harvest ran end to end (123 recipes). The
+"not authorized" refusal below was measured on `InsertService:LoadAsset` and the
+third-party server. So: try `insert_asset` into ServerStorage first, harvest, then
+DELETE the pack from the place (it ships scripts you did not write).
+
+**And the harvest payload needs HttpService.HttpEnabled.** An unpublished place has
+it off; set it true for the call and restore it after (the payload fetch fails with
+"HTTP requests are not enabled" otherwise).
+
+**Judging a kit in EDIT mode: build the row in front of the REAL editor camera.**
+Studio only simulates edit-mode particles near the editor camera, so a row built
+elsewhere and captured with `screen_capture(camera_position=...)` shows NOTHING,
+not even looping layers (measured: 25 live emitters, empty frame). Place the row
+at `CurrentCamera.CFrame.Position + look * 55`, wait ~1.5 s, then capture with no
+camera arguments. Bursts finish before the capture lands (~0.3 s latency): emit,
+wait the phase you want, set every emitter's `TimeScale = 0`, then capture.
+VelocityPerpendicular layers (rings) are flat: put the row ~15 studs BELOW the
+camera or they are edge-on and invisible.
 
 **The real blocker is insertion, not discovery.** `insert_asset` and
 `InsertService:LoadAsset` both fail on an unowned Creator Store asset with

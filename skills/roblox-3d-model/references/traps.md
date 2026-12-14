@@ -470,3 +470,38 @@ misleading in three cases out of four.
    execution until it is cleared.
 
 The whole sequence is cheap. Steps 1 to 3 are three commands.
+
+---
+
+## MeshPart TextureID alpha does not reveal Color — recolourable parts must be untextured or split (2026-11-07)
+
+**Symptom:** a team-recolour flag was shipped as one mesh. Its colour map had the
+cloth painted at alpha 0, so that `MeshPart.Color` would "show through". In play
+only the pole rendered. The cloth was **invisible**, and the balloon done the same
+way stayed white. Nothing raised an error.
+
+**Cause:** on a MeshPart, alpha-0 texels in `TextureID` render **transparent**. They
+do not reveal `MeshPart.Color`, so no texture alpha trick will give you a team
+colour. Measured in Studio by the Balloon Wars coordinator. An untextured MeshPart
+with `Color` set does work (verified red).
+
+**Fix:** split the recolourable surface into its own mesh, in the SAME coordinate
+frame as the rest (shared pivot), keep its UVs and leave it **untextured**. Then
+tint it with `MeshPart.Color`. The fixed-colour parts keep their own colour map.
+`paint_by_material.py` still writes `color_teammask.png` for TEAM materials, and
+that file is dead for this purpose: do not ship it as a TextureID.
+
+## The GLB Model import turns the mesh 180 degrees about Y (measured 2026-11-13)
+A GLB uploaded through Open Cloud as `Model` and read back with
+`CreateMeshPartAsync` arrives ROTATED 180 deg ABOUT Y: authored -Z (front, the
+tip of a weapon) is +Z in mesh space, and X is mirrored with it. Balloon Wars
+U3.7 shipped every held tool and projectile backwards; a flag cloth hit the
+same thing earlier and was patched with a one-off `* CFrame.Angles(0, pi, 0)`.
+Measure it, do not assume it: `AssetService:CreateEditableMeshAsync(Content.fromUri(meshId))`,
+then find a landmark vertex (trident prongs, a spear head) and read its Z sign.
+Fix in data, once: a `flipped` flag on the mesh bank entry, applied by the
+placement helper as `pivot * CFrame.new(centre) * CFrame.Angles(0, pi, 0)`
+with `centre` kept in the authored frame. Anything positioned in the part's
+own space (attachments for trails, muzzles) must negate X and Z too.
+The exporter's own measurement (`glb_tool.py measure`) reads the FILE, so it
+cannot see this - only an in-engine read can.

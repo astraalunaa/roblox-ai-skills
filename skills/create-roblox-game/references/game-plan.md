@@ -54,8 +54,8 @@ with and reversed. An absence cannot.
 
 **Software.** The part that turns a design into a project.
 
-16. **technical_architecture** - services used, and your own systems
-17. **data_saving** - what persists, and what happens when a save fails
+16. **technical_architecture** - services used, and your own systems (plain ModuleScript services run by `Shared/Core/Lifecycle` + Scribe bundle + Fusion pages; name which Scribe root each system writes)
+17. **data_saving** - what persists, and what happens when a save fails (always through Scribe; declining it means no saved fields, Scribe still carries Session values and ServerStore round state)
 18. **security** - never trust the client: what the server validates
 19. **multiplayer** - players per server, and what happens when one leaves
 

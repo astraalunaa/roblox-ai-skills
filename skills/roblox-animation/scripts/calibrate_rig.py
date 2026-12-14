@@ -17,6 +17,25 @@ state, both of which silently invalidate everything downstream.
 import bpy, math
 from mathutils import Euler, Vector
 
+
+def fcurve_count(action):
+    """Number of F-curves in `action`, legacy or layered.
+
+    DEFECT (2026-11-22, Blender 5.3): `Action.fcurves` is gone in 5.x (actions are
+    layered), so the Action-trap report raised AttributeError. Same fix as
+    anim_render.py: the curves live in layers -> strips -> channelbags."""
+    if hasattr(action, "fcurves"):
+        try:
+            return len(action.fcurves)
+        except Exception:
+            pass
+    n = 0
+    for layer in getattr(action, "layers", []):
+        for strip in layer.strips:
+            for bag in getattr(strip, "channelbags", []):
+                n += len(bag.fcurves)
+    return n
+
 R6 = ["Torso", "Right Arm", "Left Arm", "Right Leg", "Left Leg", "Head"]
 R15 = ["HumanoidRootPart", "LowerTorso", "UpperTorso", "Head",
        "LeftUpperArm", "LeftLowerArm", "LeftHand",
@@ -63,7 +82,7 @@ print("\n" + "=" * 72)
 print("THE ACTION TRAP")
 ad = ctrl.animation_data
 if ad and ad.action:
-    print(f"  !! {ctrl.name!r} has action {ad.action.name!r} with {len(ad.action.fcurves)} fcurves")
+    print(f"  !! {ctrl.name!r} has action {ad.action.name!r} with {fcurve_count(ad.action)} fcurves")
     print("     Blender RE-EVALUATES this during render and will overwrite any pose")
     print("     set from script. DO NOT pose-and-render: insert KEYFRAMES instead.")
     print("     Do NOT simply clear it either - it usually holds the rest pose.")

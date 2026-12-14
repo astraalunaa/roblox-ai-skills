@@ -99,9 +99,13 @@ def p11_density(m, r, Check, PASS, FAIL, WARN, INFO,
     if not interest:
         return Check("P11", "Empty space", WARN, "the map has no props at all")
 
+    # Reachable surfaces only (see P5 in prove.py): the unreachable top of a
+    # ceiling lid made every "bare" cell on Sky Harbor a cell at y 222.
     cells = {}
     for c in r.components:
         for n in c.nodes:
+            if r.status.get(n.box, "no") == "no":
+                continue
             cells.setdefault((int(n.x // cell), int(n.z // cell)), []).append(n)
     empty, total = [], 0
     for nodes in cells.values():

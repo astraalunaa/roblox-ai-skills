@@ -10,8 +10,8 @@ The shapes to copy. Each one exists because the alternative broke something.
 src/shared/Core/        pure Luau, headless-tested   - no Instances, no yielding
 src/shared/Config/      every design tunable         - data only
 src/shared/Net.luau     the one networking module    - plain RemoteEvents
-src/server/Services/    server-authoritative logic   - Knit Services
-src/client/Controllers/ input, camera, rendering     - Knit Controllers
+src/server/Services/    server-authoritative logic   - plain Modules, Name + Init/Start
+src/client/Controllers/ input, camera, rendering     - plain Modules, Name + Init/Start
 tests/                  *.spec.luau                  - `lune run test`
 lune/test.luau          the runner
 ```
@@ -27,63 +27,74 @@ is.** A secret in `Shared/` is not a secret. Server-only data belongs in
 
 ---
 
-## Knit Service (server)
+## Service (server)
+
+A plain ModuleScript. `Name` is how other modules find it; `Init` and `Start` are
+optional; everything else is yours. No base class, no registration call.
 
 ```lua
 --!strict
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Knit = require(ReplicatedStorage.Packages.Knit)
 local Net = require(ReplicatedStorage.Shared.Net)
+local Signal = require(ReplicatedStorage.Packages.Signal)
 local Config = require(ReplicatedStorage.Shared.Config.GameConfig)
 
-local FlockService = Knit.CreateService({
+local FlockService = {
 	Name = "FlockService",
 	-- Plain fields for state. Note the leading underscore convention: it is a
 	-- reminder that nothing outside this file may touch them.
 	_sheep = {} :: { [number]: Sheep },
-})
+	-- An inter-service event is just a Signal on the table. No framework needed.
+	SheepLost = Signal.new(),
+}
 
-function FlockService:KnitInit()
+function FlockService.Init(_services: any)
 	-- Init: create things other code will look for. Remotes go here so they
-	-- exist before any client asks.
-	self._lost = Net.server("SheepLost")
+	-- exist before any client asks. Do NOT touch another service here.
+	FlockService._lost = Net.server("SheepLost")
 end
 
-function FlockService:KnitStart()
-	-- Start: everything is constructed, other services may be used now.
-	local WolfService = Knit.GetService("WolfService")
+function FlockService.Start(services: any)
+	-- Start: every Init has run, so siblings exist and may be used.
+	local WolfService = services.WolfService
 	WolfService.Killed:Connect(function(sheepId: number)
-		self:_remove(sheepId)
+		FlockService._remove(sheepId)
 	end)
 end
 
-function FlockService:_remove(sheepId: number)
-	self._sheep[sheepId] = nil
-	self._lost:FireAllClients(sheepId)
+function FlockService._remove(sheepId: number)
+	FlockService._sheep[sheepId] = nil
+	FlockService._lost:FireAllClients(sheepId)
+	FlockService.SheepLost:Fire(sheepId)
 end
 
 return FlockService
 ```
 
-`KnitInit` runs for every service before any `KnitStart`. That ordering is the
-whole reason the two exist: reach for another service in `Start`, never in
-`Init`, or you will get a half-built one.
+**Every `Init` runs before any `Start`**, and the boot lists the modules in
+dependency order. That ordering is the whole reason the two phases exist: reach
+for another service in `Start`, never in `Init`, or you get a half-built one. In
+`Lifecycle.run` it is enforced, and in `tests/Lifecycle.spec.luau` it is pinned -
+so a regression fails a gate instead of waiting to be noticed in a playtest.
 
 ---
 
-## Knit Controller (client)
+## Controller (client)
+
+Same shape, on the client, with the same two phases.
 
 ```lua
 --!strict
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Knit = require(ReplicatedStorage.Packages.Knit)
 local Net = require(ReplicatedStorage.Shared.Net)
 
-local FlockController = Knit.CreateController({ Name = "FlockController" })
+local FlockController = {
+	Name = "FlockController",
+}
 
-function FlockController:KnitStart()
+function FlockController.Start(_services: any)
 	local lost = Net.client("SheepLost")
 	if not lost then
 		-- Fail inert. One dead feature, not a dead client.
@@ -92,9 +103,11 @@ function FlockController:KnitStart()
 	lost.OnClientEvent:Connect(function(sheepId: number)
 		-- Display only. The sheep is already gone on the server; this just
 		-- makes it look like it.
-		self:_playLossFeedback(sheepId)
+		FlockController._playLossFeedback(sheepId)
 	end)
 end
+
+function FlockController._playLossFeedback(_sheepId: number) end
 
 return FlockController
 ```
