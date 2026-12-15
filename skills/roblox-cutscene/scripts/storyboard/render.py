@@ -25,7 +25,10 @@ def browser():
     for c in CANDIDATES:
         if os.path.exists(c):
             return c
-    for name in ("msedge", "chrome", "google-chrome", "chromium"):
+    for name in ("msedge", "chrome", "google-chrome", "chromium",
+                 # A Chromium build installed as an AppImage: the launcher is usually named
+                 # for the project, not for the engine, so both spellings are tried.
+                 "ungoogled_chromium", "ungoogled-chromium", "chromium-browser"):
         p = shutil.which(name)
         if p:
             return p
