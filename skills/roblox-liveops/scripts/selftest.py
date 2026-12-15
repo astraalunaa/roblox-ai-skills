@@ -86,8 +86,10 @@ Analytics.economy(p, "source", "Gems", 1, 1, "IAP")
 Analytics.economy(p, "sink", "Gems", 1, 1, "Gameplay")
 """
 
-# lune through Aftman needs a pin in the folder it runs from (liveops runs it in the game)
-AFTMAN = '[tools]\nlune = "lune-org/lune@0.8.9"\n'
+# lune through a toolchain manager needs a pin in the folder it runs from (liveops
+# runs it in the game). Rokit, not Aftman: the pack pins tools with rokit.toml, and a
+# rokit shim in a folder holding an aftman.toml fails when that pin is not installed.
+ROKIT = '[tools]\nlune = "lune-org/lune@0.11.1"\n'
 
 CARD = '{"Name": "TutorialCard", "Children": [{"Name": "TutorialTitle"}, {"Name": "TutorialBody"}, ' \
        '{"Name": "TutorialOkButton"}]}'
@@ -103,7 +105,7 @@ def make_game(root: Path, contract=None) -> Path:
     (g / "src/server").mkdir(parents=True)
     (g / "src/ui").mkdir(parents=True)
     (g / "src/shared/Config/GameConfig.luau").write_text(CONFIG, encoding="utf-8")
-    (g / "aftman.toml").write_text(AFTMAN, encoding="utf-8")
+    (g / "rokit.toml").write_text(ROKIT, encoding="utf-8")
     (g / "src/server/Wiring.luau").write_text(WIRED, encoding="utf-8")
     (g / "src/ui/TutorialCard.model.json").write_text(CARD, encoding="utf-8")
     (g / "liveops/pace_model.py").write_text("STRATEGIES = {'casual': {}}\n"
