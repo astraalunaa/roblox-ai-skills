@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import traceback
@@ -89,7 +91,23 @@ Analytics.economy(p, "sink", "Gems", 1, 1, "Gameplay")
 # lune through a toolchain manager needs a pin in the folder it runs from (liveops
 # runs it in the game). Rokit, not Aftman: the pack pins tools with rokit.toml, and a
 # rokit shim in a folder holding an aftman.toml fails when that pin is not installed.
-ROKIT = '[tools]\nlune = "lune-org/lune@0.11.1"\n'
+# The pin must be a version rokit has ALREADY installed, or the shim exits with a bare
+# "No such file or directory" and every spec after the first dies. So ask the lune the
+# machine resolves (the global manifest) and pin that; 0.11.0 is the packed default.
+DEFAULT_LUNE = "0.11.0"
+
+
+def lune_pin() -> str:
+    try:
+        out = subprocess.run(["lune", "--version"], capture_output=True, text=True,
+                             cwd=str(Path.home()), timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return DEFAULT_LUNE
+    m = re.search(r"(\d+\.\d+\.\d+)", out.stdout)
+    return m.group(1) if m else DEFAULT_LUNE
+
+
+ROKIT = f'[tools]\nlune = "lune-org/lune@{lune_pin()}"\n'
 
 CARD = '{"Name": "TutorialCard", "Children": [{"Name": "TutorialTitle"}, {"Name": "TutorialBody"}, ' \
        '{"Name": "TutorialOkButton"}]}'
