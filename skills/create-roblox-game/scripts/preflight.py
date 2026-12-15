@@ -120,7 +120,15 @@ def check_place_saved() -> tuple[bool, str]:
     """
     import place_state  # noqa: PLC0415
 
-    ok, detail, _ = place_state.state(place_state.resolve_place_id(None))
+    try:
+        ok, detail, _ = place_state.state(place_state.resolve_place_id(None))
+    except SystemExit as e:
+        # studio_mcp.py talks to StudioMCP.exe, which ships INSIDE a Windows Roblox
+        # install. On Linux (Studio under Wine/Kegworks) or with a third-party MCP
+        # bridge that binary does not exist and studio_mcp exits rather than returns.
+        # That must not take the whole preflight table down: report the row as a
+        # manual check, the same answer the Windows path gives when it cannot read a title.
+        return False, f"cannot read automatically ({e}); confirm the place is saved in Studio"
     return ok, detail
 
 
