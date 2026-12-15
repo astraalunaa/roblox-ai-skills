@@ -26,6 +26,14 @@
 > - **Smaller fixes.** `roblox-3d-model` gains `paint_by_material` and `render_icon`; `roblox-animation`
 >   gains `build_r15_rig` and calibrated renders; `roblox-map` gains `maplayout_to_spec` and stronger
 >   playability proofs; generated VFX/UI texture libraries are gitignored instead of committed.
+> - **The v2.0 UI drop, repaired.** `ui_build.py` and `verify_ui.py` called five helpers
+>   (`_corner_inst`, `_rim_inst`, `_well_inst`, `_native_features`, `drawn`) that were never
+>   shipped, so any spec raised `NameError` at the first one, and `scale_layout.py` wrote a
+>   Luau-qualified `SizeConstraint` into the model, which Rojo refuses. All implemented from the
+>   skills' own references and proven by `verify_ui.py --self-test` and a real `rojo build`.
+>   `roblox-liveops`' self-test wrote an `aftman.toml` it could not resolve (now `rokit.toml`),
+>   `roblox-cutscene`'s storyboard renderer now finds an AppImage Chromium, and
+>   `create-roblox-game`'s preflight no longer exits when the Windows-only `StudioMCP.exe` is absent.
 > - **Upstream v2.0's seven new skills are taken as-is:** `game-feasibility`, `obsidian-brain`,
 >   `roblox-cutscene`, `roblox-game-health`, `roblox-game-ideas`, `roblox-liveops`,
 >   `roblox-market-research`. The full merge record and the recipe for pulling the next upstream
