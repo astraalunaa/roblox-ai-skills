@@ -229,7 +229,7 @@ def convert_holder(node, rw, rh):
     props["AnchorPoint"] = {"Vector2": [nax, nay]}
     props["Position"] = {"UDim2": [[nax, round(offx)], [nay, round(offy)]]}
     props["Size"] = {"UDim2": [[round(w / rw, 5), 0], [round(h / rw, 5), 0]]}
-    props["SizeConstraint"] = "SizeConstraint.RelativeXX"
+    props["SizeConstraint"] = "RelativeXX"
     attrs = node.setdefault("attributes", {})
     attrs["UIHolder"] = True
     attrs["BaseOffsetX"] = round(offx, 2)

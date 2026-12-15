@@ -82,6 +82,7 @@ import argparse
 import copy
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -282,8 +283,60 @@ def overlaps(rect, zone, size):
     return not (x + w <= zx0 or x >= zx1 or y + h <= zy0 or y >= zy1)
 
 
+# The theme in force for the check being run, for drawn(). Set at the top of check().
+_CURRENT_THEME: dict = {}
+
+
+def drawn(node):
+    """The rect an element VISUALLY occupies: its frame plus its stroke and its bottom edge.
+
+    Layout rects are not what a player sees. A depth-stack surface draws its outline one
+    stroke outside the box and drops its shadow `depth` below it (ui_build._draw, the
+    depth stack), so a row whose frame leaves a 6px gap can still have its stroke touch
+    the row above. The overlap and inset checks must measure the drawing, not the layout.
+    """
+    x, y, w, h = node.rect
+    sp = node.spec
+    kind = sp.get("type", "frame")
+    s = 0.0
+    if sp.get("outline", True) and (kind in ("panel", "button", "pill", "textbox")
+                                    or ui_build.is_surface(sp)):
+        s = float(_CURRENT_THEME.get("stroke", 0))
+    stroke = sp.get("stroke")
+    if isinstance(stroke, dict):
+        s = max(s, float(stroke.get("thickness", _CURRENT_THEME.get("stroke", 0))))
+    depth = 0.0
+    if kind in ("panel", "button", "pill") and not sp.get("ghost"):
+        if sp.get("colour") or sp.get("paintable"):
+            depth = float(sp.get("depth", _CURRENT_THEME.get("shadowOffset", 0)))
+    if not s and not depth:
+        return tuple(node.rect)
+    return (x - s, y - s, w + 2 * s, h + 2 * s + depth)
+
+
+def clean_slice(base_spec):
+    """A CORRECT 9-slice page, drawn by the skill's own generator, for the self-test.
+
+    The 9-slice checks must stay silent on it: a verifier that cries wolf on a good slice
+    stops being read. Bands are corner_size() apart by construction, and every stretched
+    cell is uniform because draw_frame draws whole rings rather than a picture.
+    """
+    img, center = nineslice.draw_frame("panel", radius=12, border=3)
+    out = Path(tempfile.mkdtemp(prefix="ui-slice-")) / "slice_clean.png"
+    img.save(out)
+    s = copy.deepcopy(base_spec)
+    s["children"] = [{"type": "panel", "name": "CleanSlice", "colour": "panel",
+                      "size": [0, 320, 0, 200], "pos": [0, 40, 0, 40],
+                      "slice": {"image": str(out), "center": list(center), "scale": 1.0}}]
+    return s
+
+
 def check(spec, theme, icons, path, orientation=None, pseudo_loc=None):
     issues = []
+    # drawn() needs the theme's stroke and depth, and it is called with one argument
+    # from the checks below; the theme in force for this check lives here.
+    _CURRENT_THEME.clear()
+    _CURRENT_THEME.update(theme)
 
     def add(level, code, msg):
         issues.append({"level": level, "check": code, "where": path, "msg": msg})
@@ -305,7 +358,7 @@ def check(spec, theme, icons, path, orientation=None, pseudo_loc=None):
         ploc = PSEUDO_RATIO if spec["pseudoLoc"] is True else float(spec["pseudoLoc"])
 
     # Every device the design claims to support, and the worst case across them.
-    scales = {name: ui_scale(vw, vh, ref[0], ref[1]) for name, vw, vh in DEVICES}
+    scales = {name: ui_scale(vw, vh, ref[0], ref[1]) for name, vw, vh, _ in DEVICES}
     # A SCALE-layout page (the default) gets ScaleLayout's DeviceScale on phones:
     # every holder is drawn 1.2x on a GUI area under 800 wide or 500 tall. The
     # touch and text checks must see what ships, or TOUCH_H gets sized for a
@@ -314,7 +367,7 @@ def check(spec, theme, icons, path, orientation=None, pseudo_loc=None):
     # DeviceScale grows the holders inside it, and phone_fit checks those.)
     seen = dict(scales)
     if (spec.get("layout") or "scale") == "scale":
-        for name, vw, vh in DEVICES:
+        for name, vw, vh, _ in DEVICES:
             if vw < PHONE_MAX_W or vh < PHONE_MAX_H:
                 seen[name] *= float(spec.get("phoneScale", PHONE_SCALE))
             elif name == "tablet":   # a touch screen: ScaleLayout's TabletScale
@@ -456,7 +509,7 @@ def check(spec, theme, icons, path, orientation=None, pseudo_loc=None):
                 # page that reflows, and this one does not - which is why the
                 # sabotage test stopped tripping when touch_target moved to the
                 # scale model and this did not.
-                for dev, vw, vh in DEVICES:
+                for dev, vw, vh, _ in DEVICES:
                     is_phone = vw < PHONE_MAX_W or vh < PHONE_MAX_H
                     if show_on.get(id(node)) == ("notPhone" if is_phone else "phone"):
                         continue   # not shown on this device class
@@ -984,6 +1037,17 @@ def self_test(base: Path, icons) -> int:
                                             "size": [1, 0, 0, 60]}]})
     cases["content_inset"] = sab(cramped)
 
+    def tight(s):
+        # A label whose box fits its ENGLISH text and not the same string at
+        # +40% with accented glyphs: the loc_fit case and its control.
+        s["children"].append({"type": "label", "name": "TightLabel", "text": "BUY",
+                              "align": "center", "size": [0, 48, 0, 34],
+                              "pos": [0, 520, 0, 240]})
+    extra = [
+        ("loc_fit", sab(tight), {"pseudo_loc": PSEUDO_RATIO}, "loc_fit", "BUY"),
+        ("loc_control", sab(tight), {}, None, "BUY"),
+    ]
+
     bad = 0
     for code, s in cases.items():
         # With no --icons folder, prove missing_icon against an empty icon set.
@@ -1007,7 +1071,7 @@ def self_test(base: Path, icons) -> int:
         bad += 0 if ok else 1
 
     # A correct sliced panel must raise no slice_* finding, or the checks cry wolf.
-    wolf = {i["check"] for i in check(clean_slice, theme, icons, "slice_clean")
+    wolf = {i["check"] for i in check(clean_slice(spec), theme, icons, "slice_clean")
             if i["check"].startswith("slice")}
     print(f"  {'PASS' if not wolf else 'MISS'}  {'slice_clean':<14} "
           f"{'' if not wolf else f'a correct sliced panel tripped {wolf}'}")

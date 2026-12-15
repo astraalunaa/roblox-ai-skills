@@ -43,6 +43,8 @@ import argparse
 import colorsys
 import copy
 import json
+import re
+import subprocess
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
@@ -1631,7 +1633,7 @@ def _to_instances(spec, theme, palette, counter=None):
         # the outline colour, exactly the face's OUTER outline (face + stroke each
         # side, radius + stroke), dropped `off` px: a clean thick bottom edge.
         t = int(theme["stroke"])
-        sh_corner = _corner_inst(spec, corner, grow=t)
+        sh_corner = _corner_inst(spec, theme, grow=t)
         shadow = instance("Shadow", "Frame", {
             "Size": {"UDim2": [[1, 2 * t], [1, 2 * t]]},
             "Position": {"UDim2": [[0, -t], [0, int(off) - t]]},
@@ -1871,6 +1873,133 @@ def corner_udim(spec, theme):
         c = spec.get("corner", theme.get("corner"))
         return [c, 0]
     return [0, int(round(r))]
+
+
+def _corner_inst(spec, theme, grow=0):
+    """A UICorner whose radius is the node's own radius grown by `grow` px.
+
+    The shadow is the face's OUTER outline (face + stroke on each side), so its
+    corners are the face's radius plus the stroke. A pill stays a pill however
+    far it grows.
+    """
+    s, o = corner_udim(spec, theme)
+    if s:
+        return instance("Corner", "UICorner", {"CornerRadius": {"UDim": [s, 0]}})
+    return instance("Corner", "UICorner",
+                    {"CornerRadius": {"UDim": [0, int(o) + int(grow)]}})
+
+
+PER_CORNER_RADIUS = ("TopLeftRadius", "TopRightRadius", "BottomRightRadius", "BottomLeftRadius")
+
+
+def _rim_inst(spec, theme, col):
+    """Inner rim: a SECOND UIStroke, BorderStrokePosition = Inner, in a lighter tint of the face.
+
+    The same shape the preview draws (_rim): the theme's dark stroke sits outside the face
+    and the rim just inside it. Stacked strokes need different ZIndexes or their order is
+    undefined (references/ui-recipes.md, UIStroke improvements 2025-12-04).
+    """
+    rim = spec.get("rim", theme.get("rim"))
+    if not rim:
+        return []
+    rim = rim if isinstance(rim, dict) else {}
+    colour = hex_rgb(rim["colour"]) if rim.get("colour") else lighten(
+        col[0], float(rim.get("lighten", 0.30)))
+    return [instance("Rim", "UIStroke", {
+        "Thickness": float(rim.get("thickness", 3)),
+        "Color": col3(colour),
+        "ApplyStrokeMode": "Border",
+        "BorderStrokePosition": "Inner",
+        "ZIndex": 2,
+    })]
+
+
+def _well_inst(spec, palette):
+    """UIShadow with Inset = true: the shadow drawn INSIDE the face, offset down and blurred.
+
+    The recessed slot of a meter trough or a pressed state. `alpha` is the shadow's
+    Transparency (0.45 = 45% see-through), which is what the preview draws: a shadow at
+    1 - alpha of full strength. BlurRadius and Offset are UDims/UDim2s, per
+    references/ui-recipes.md (UIShadow, 2026-06-23 / Inset upgrade 2026-11-05).
+    """
+    well = spec.get("well")
+    if not well:
+        return []
+    well = well if isinstance(well, dict) else {}
+    colour = resolve_colour(well.get("colour", "#000000"), palette)[1]
+    off = float(well.get("offset", 4))
+    blur = float(well.get("blur", 8))
+    return [instance("Well", "UIShadow", {
+        "Inset": True,
+        "BlurRadius": {"UDim": [0, blur]},
+        "Offset": {"UDim2": [[0, 0], [0, off]]},
+        "Transparency": float(well.get("alpha", 0.45)),
+        "Color": col3(colour),
+        "Enabled": True,
+    })]
+
+
+_ROJO_VERSION_TEXT: str | None = None
+
+
+def _rojo_version():
+    """The installed Rojo, as (major, minor, patch); None when it cannot be read."""
+    global _ROJO_VERSION_TEXT
+    try:
+        out = subprocess.run(["rojo", "--version"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = re.sub(r"\x1b\[[0-9;]*m", "", (out.stdout or "") + (out.stderr or "")).strip()
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", text)
+    # A toolchain-manager error ("Failed to find tool 'rojo' in any project manifest")
+    # is not a version: say "unknown" rather than quoting it as one.
+    _ROJO_VERSION_TEXT = text if m else None
+    return tuple(int(g) for g in m.groups()) if m else None
+
+
+def _native_features(root) -> tuple[set[str], str | None]:
+    """Which properties in the emitted model need Rojo 7.7.1+ (rbx-dom database v741+).
+
+    Rojo 7.4.1 refuses such a model outright ("Unknown property UIShadow.Transparency").
+    Only reported when the INSTALLED Rojo parses as older than 7.7.1: a newer one knows
+    all of these, and warning anyway would train the reader to ignore the warning. A
+    fork build (a `+roxo` style suffix) reports its own version string so the reader can
+    check it, rather than being silently judged.
+    """
+    ver = _rojo_version()
+    if ver and ver >= (7, 7, 1):
+        return set(), None
+    # A FORK BUILD ("7.7.0+roxo.1") does not follow upstream's patch numbering, so the
+    # 7.7.1 minimum cannot be applied to it by arithmetic. Measured here: Roxo
+    # 7.7.0+roxo.1 BUILDS a model carrying UIStroke.BorderStrokePosition, while upstream
+    # 7.6.1 refuses it. Say nothing rather than cry wolf, and let `rojo build` speak.
+    if _ROJO_VERSION_TEXT and "+" in _ROJO_VERSION_TEXT:
+        return set(), _ROJO_VERSION_TEXT
+    found: set[str] = set()
+
+    def walk(node):
+        cls = node.get("className")
+        props = node.get("properties") or {}
+        if cls == "UIShadow":
+            found.add("UIShadow")
+        elif cls == "UIStroke":
+            for k in ("BorderStrokePosition", "BorderOffset", "StrokeSizingMode"):
+                if k in props:
+                    found.add(f"UIStroke.{k}")
+        elif cls == "UICorner":
+            if any(k in props for k in PER_CORNER_RADIUS):
+                found.add("UICorner per-corner radius")
+        elif cls == "UIGradient":
+            if props.get("Type") in ("Radial", "Conical", "Elliptical"):
+                found.add(f"UIGradient.Type {props['Type']}")
+            for k in ("TileMode", "Scale"):
+                if k in props:
+                    found.add(f"UIGradient.{k}")
+        for c in node.get("children") or ():
+            walk(c)
+
+    walk(root)
+    return found, _ROJO_VERSION_TEXT
 
 
 FADE_ROTATION = {"right": 0, "left": 180, "down": 90, "up": -90}
@@ -2204,7 +2333,7 @@ def lua_value(v, prop: str | None = None, is_attribute: bool = False):
 # --------------------------------------------------------------------------- enum fix
 
 ENUM_PROPS = {"ScaleType", "TextXAlignment", "ApplyStrokeMode", "LineJoinMode",
-              "BorderStrokePosition",
+              "BorderStrokePosition", "SizeConstraint",
               "ZIndexBehavior", "TextYAlignment",
               "SortOrder", "FillDirection", "HorizontalAlignment",
               "VerticalAlignment", "DominantAxis",
@@ -2512,10 +2641,11 @@ def main() -> int:
             # `rojo build` REFUSES the file ("Unknown property UIShadow.Transparency"). The Luau
             # builder has no such limit. Upgrading Rojo is your call: the Studio plugin must
             # match the server version.
-            newer = _native_features(rojo_root)
+            newer, rojo_ver = _native_features(rojo_root)
             if newer:
                 print(f"[model] WARNING: uses {', '.join(sorted(newer))}; needs Rojo 7.7.1+ "
-                      "(rbx-dom database v741+). Rojo 7.4.1 refuses it: use the .lua builder, or upgrade.")
+                      f"(installed: {rojo_ver or 'unknown'}; rbx-dom database v741+). "
+                      "Older Rojo refuses it: use the .lua builder, or upgrade.")
         if args.luau:
             (out / f"{stem}.lua").write_text(luau(qualify_enums(copy.deepcopy(root))), encoding="utf-8")
             print(f"[luau]  {out / f'{stem}.lua'}")
