@@ -27,6 +27,12 @@ def args():
     p.add_argument("--views", type=int, default=6)
     p.add_argument("--samples", type=int, default=64)
     p.add_argument("--elev", type=float, default=12.0)
+    p.add_argument("--zoom", type=float, default=2.5,
+                   help="ortho_scale = radius * zoom. 2.5 CROPS a cube-ish prop: the "
+                        "corner-to-corner span of a box seen at 45 deg is 1.41x its "
+                        "width, so the frame cut the corners off every hard-surface "
+                        "asset measured on 2026-12-15. Use 3.4 for props, 4.0 for a "
+                        "tall thin one (a beacon, a lamp post).")
     p.add_argument("--engine", default="EEVEE", choices=["EEVEE", "CYCLES", "WORKBENCH"],
                    help="EEVEE is the default: this sheet exists to judge WHERE colour "
                         "landed, and measured on the pig it is ~14x faster than Cycles "
@@ -128,7 +134,7 @@ def main():
     bpy.ops.object.camera_add()
     cam = bpy.context.view_layer.objects.active
     cam.data.type = "ORTHO"
-    cam.data.ortho_scale = radius * 2.5
+    cam.data.ortho_scale = radius * a.zoom
     s.camera = cam
 
     tiles = []
